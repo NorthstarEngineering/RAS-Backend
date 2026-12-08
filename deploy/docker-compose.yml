@@ -181,6 +181,7 @@ services:
         condition: service_completed_successfully
     environment:
       DATABASE_URL: postgres://central_kitchen_app:${CENTRAL_KITCHEN_DB_PASSWORD:?Set CENTRAL_KITCHEN_DB_PASSWORD in .env}@postgres:5432/${DB_NAME:-restaurant_db}?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
     ports: ["9004:9004"]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9004/health"]
@@ -200,6 +201,7 @@ services:
     environment:
       DATABASE_URL: postgres://inventory_app:${INVENTORY_DB_PASSWORD:?Set INVENTORY_DB_PASSWORD in .env}@postgres:5432/${DB_NAME:-restaurant_db}?sslmode=disable
       PORT: "9010"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
     ports: ["9010:9010"]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9010/healthz"]
@@ -218,6 +220,7 @@ services:
         condition: service_completed_successfully
     environment:
       DATABASE_URL: postgres://cost_app:${COST_DB_PASSWORD:?Set COST_DB_PASSWORD in .env}@postgres:5432/${DB_NAME:-restaurant_db}?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
     ports: ["9007:9007"]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9007/health"]
@@ -236,6 +239,7 @@ services:
         condition: service_completed_successfully
     environment:
       DATABASE_URL: postgres://sales_app:${SALES_DB_PASSWORD:?Set SALES_DB_PASSWORD in .env}@postgres:5432/${DB_NAME:-restaurant_db}?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
     ports: ["9006:9006"]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9006/health"]
@@ -255,6 +259,7 @@ services:
     environment:
       DATABASE_URL: postgres://transfer_app:${TRANSFER_DB_PASSWORD:?Set TRANSFER_DB_PASSWORD in .env}@postgres:5432/${DB_NAME:-restaurant_db}?sslmode=disable
       PORT: "9008"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
     ports: ["9008:9008"]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9008/healthz"]
@@ -279,6 +284,7 @@ services:
       DB_USER: reports_app
       DB_PASSWORD: ${REPORTS_DB_PASSWORD:?Set REPORTS_DB_PASSWORD in .env}
       DB_SSLMODE: disable
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
     ports: ["9009:9009"]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9009/health"]
