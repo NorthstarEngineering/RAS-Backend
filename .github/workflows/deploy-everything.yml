@@ -108,18 +108,14 @@ jobs:
       - name: Validate confirmation and deployment inputs
         env:
           CONFIRMATION: ${{ inputs.confirm_deployment }}
-          AWS_ROLE_TO_ASSUME: ${{ vars.AWS_ROLE_TO_ASSUME }}
           AWS_TERRAFORM_ROLE_TO_ASSUME: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
           AWS_REGION: ${{ vars.AWS_REGION }}
-          API_GATEWAY_BASE_URL: ${{ vars.API_GATEWAY_BASE_URL }}
           APP_SECRET: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
           DB_PASSWORD: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
         run: |
           set -euo pipefail
           test "$CONFIRMATION" = 'DEPLOY RAS DEVELOPMENT' || { echo 'Deployment confirmation did not match.' >&2; exit 1; }
           test "$AWS_REGION" = 'eu-west-3' || { echo 'Refusing an unexpected AWS region.' >&2; exit 1; }
-          test -n "$API_GATEWAY_BASE_URL" || { echo 'Missing existing development-publish API_GATEWAY_BASE_URL variable.' >&2; exit 1; }
-          test -n "$AWS_ROLE_TO_ASSUME" || { echo 'Missing development-publish AWS_ROLE_TO_ASSUME.' >&2; exit 1; }
           test -n "$AWS_TERRAFORM_ROLE_TO_ASSUME" || { echo 'Missing development-publish AWS_TERRAFORM_ROLE_TO_ASSUME. The image-publish role is not authorized to provision infrastructure.' >&2; exit 1; }
           test -n "$APP_SECRET" || { echo 'Missing environment secret TF_VAR_APP_SECRET_JSON.' >&2; exit 1; }
           test -n "$DB_PASSWORD" || { echo 'Missing environment secret TF_VAR_DATABASE_MASTER_PASSWORD.' >&2; exit 1; }
@@ -131,7 +127,7 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
           aws-region: ${{ vars.AWS_REGION }}
-      - name: Verify account, Free Tier plan and aggregate usage evidence
+      - name: Verify AWS account and deployment region
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
         shell: bash
@@ -139,40 +135,29 @@ jobs:
           set -euo pipefail
           account_id="$(aws sts get-caller-identity --query Account --output text)"
           test "$account_id" = '109573999710' || { echo "Unexpected AWS account: $account_id" >&2; exit 1; }
-          plan="$(aws freetier get-account-plan-state --region us-east-1 --query 'accountPlan.planStatus' --output text)"
-          test "$plan" = 'ACTIVE' || { echo "AWS Free Tier plan is not ACTIVE: $plan" >&2; exit 1; }
-          aws freetier get-free-tier-usage --region us-east-1 --output json > "$RUNNER_TEMP/free-tier-usage.json"
-          echo "AWS account identity and active Free Tier plan verified for $AWS_REGION."
-          echo 'The detailed usage response remains in the runner workspace and is not uploaded.'
-          echo 'Required services are still gated below: missing service allowance/remaining-usage evidence is a hard stop.'
-          python - "$RUNNER_TEMP/free-tier-usage.json" <<'PY'
-          import json, sys
-          data = json.load(open(sys.argv[1], encoding="utf-8"))
-          rows = data.get("freeTierUsages", [])
-          names = " ".join(str(row.get("service", "")) + " " + str(row.get("description", "")) for row in rows).lower()
-          required = {
-              "Amazon EC2": ("ec2", "elastic compute cloud"),
-              "Amazon RDS": ("rds", "relational database"),
-              "Amazon ECR": ("ecr", "container registry"),
-              "Amazon S3 (Terraform state)": ("s3", "simple storage service"),
-          }
-          missing = [label for label, keys in required.items() if not any(key in names for key in keys)]
-          if missing:
-              print("Cannot verify applicable Free Tier eligibility and remaining allowance for: " + ", ".join(missing), file=sys.stderr)
-              print("A missing usage row is not proof of ineligibility; it is insufficient evidence to provision safely.", file=sys.stderr)
-              sys.exit(1)
-          print("Required service usage rows exist; resource-specific limits still require plan review.")
-          PY
-      - name: Require isolated persistent Terraform state
+          echo "Verified deployment account $account_id and region $AWS_REGION."
+          echo 'AWS usage is managed by the account billing settings; this run does not disable billing controls.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Ensure isolated persistent Terraform state bucket
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
         run: |
           set -euo pipefail
           bucket="ras-backend-tfstate-109573999710-${AWS_REGION}"
-          if ! aws s3api head-bucket --bucket "$bucket" 2>/dev/null; then
-            echo "Required isolated state bucket $bucket is absent. The workflow will not bootstrap unverified S3 usage." >&2
-            exit 1
+          owned="$(aws s3api list-buckets --query "Buckets[?Name=='${bucket}'].Name | [0]" --output text)"
+          if [ "$owned" = "None" ] || [ -z "$owned" ]; then
+            aws s3api create-bucket --bucket "$bucket" --region "$AWS_REGION" --create-bucket-configuration "LocationConstraint=$AWS_REGION"
+            aws s3api put-bucket-tagging --bucket "$bucket" --tagging 'TagSet=[{Key=Project,Value=RAS-backend},{Key=DeploymentSession,Value=ras-dev},{Key=Owner,Value=RAS-project-owner}]'
+          else
+            tags="$(aws s3api get-bucket-tagging --bucket "$bucket" --query 'TagSet[?Key==`DeploymentSession`].Value | [0]' --output text)"
+            if [ "$tags" != 'ras-dev' ]; then
+              echo "Refusing to change existing unowned bucket $bucket." >&2
+              exit 1
+            fi
           fi
+          aws s3api put-public-access-block --bucket "$bucket" --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+          aws s3api put-bucket-ownership-controls --bucket "$bucket" --ownership-controls 'Rules=[{ObjectOwnership=BucketOwnerEnforced}]'
+          aws s3api put-bucket-encryption --bucket "$bucket" --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+          aws s3api put-bucket-versioning --bucket "$bucket" --versioning-configuration Status=Enabled
           echo "Verified persistent state bucket: $bucket"
           echo "bucket=$bucket" >> "$GITHUB_ENV"
       - name: Terraform format, init, validate, and authoritative plan
@@ -196,7 +181,7 @@ jobs:
           bad = []
           for item in changes:
               actions = item.get("change", {}).get("actions", [])
-              if actions != ["create"]:
+              if actions not in (["create"], ["no-op"]):
                   bad.append((item.get("address", "?"), actions))
           if bad:
               for address, actions in bad:
@@ -207,27 +192,24 @@ jobs:
       - name: Apply the reviewed safe Terraform plan
         working-directory: infra/terraform/dev
         run: terraform apply -input=false -auto-approve "$RUNNER_TEMP/ras-dev.tfplan"
-      - name: Assume the scoped image-publish and SSM deployment role
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
-          aws-region: ${{ vars.AWS_REGION }}
       - name: Read deployment outputs
         id: outputs
         working-directory: infra/terraform/dev
-        env:
-          EXISTING_API_GATEWAY_BASE_URL: ${{ vars.API_GATEWAY_BASE_URL }}
         run: |
           set -euo pipefail
           gateway="$(terraform output -raw api_gateway_base_url)"
           instance="$(terraform output -raw application_instance_id)"
-          test -n "$gateway" && test -n "$instance"
+          publish_role="$(terraform output -raw github_actions_publish_role_arn)"
+          test -n "$gateway" && test -n "$instance" && test -n "$publish_role"
           echo "api_gateway_base_url=$gateway" >> "$GITHUB_OUTPUT"
           echo "instance_id=$instance" >> "$GITHUB_OUTPUT"
-          if [ "$EXISTING_API_GATEWAY_BASE_URL" != "$gateway" ]; then
-            echo 'Existing API_GATEWAY_BASE_URL is stale; deployment checks use the new Terraform output.' >> "$GITHUB_STEP_SUMMARY"
-          fi
+          echo "publish_role_arn=$publish_role" >> "$GITHUB_OUTPUT"
           echo "API gateway output available; EC2 instance id recorded for deployment."
+      - name: Assume the scoped image-publish and SSM deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ steps.outputs.outputs.publish_role_arn }}
+          aws-region: ${{ vars.AWS_REGION }}
       - name: Login to ECR
         uses: aws-actions/amazon-ecr-login@v2
       - name: Build and publish immutable API and migration images

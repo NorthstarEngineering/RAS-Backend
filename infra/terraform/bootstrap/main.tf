@@ -1,0 +1,250 @@
+data "aws_caller_identity" "current" {}
+
+data "aws_iam_openid_connect_provider" "github" {
+  url = "https://token.actions.githubusercontent.com"
+}
+
+locals {
+  terraform_role_name = "ras-backend-dev-github-terraform"
+  project_tag_condition = {
+    StringEquals = {
+      "aws:RequestTag/Project"           = "RAS-backend"
+      "aws:RequestTag/DeploymentSession" = "ras-dev"
+      "aws:RequestTag/Owner"             = "RAS-project-owner"
+    }
+  }
+  resource_region_condition = {
+    StringEquals = { "aws:RequestedRegion" = var.aws_region }
+  }
+  runtime_role_arns = [
+    "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/ras-backend-dev-host",
+    "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/ras-backend-dev-jwt-authorizer",
+    "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/ras-backend-dev-request-proxy",
+    "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/ras-backend-dev-github-ecr-publish",
+  ]
+  host_instance_profile_arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:instance-profile/ras-backend-dev-host"
+  ecr_repo_arn              = "arn:aws:ecr:${var.aws_region}:${data.aws_caller_identity.current.account_id}:repository/ras-*"
+  lambda_arn                = "arn:aws:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:ras-backend-dev-*"
+  db_arn                    = "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:db:ras-backend-dev"
+  ssm_arn                   = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/ras-backend/dev/*"
+  state_bucket_arn          = "arn:aws:s3:::${var.state_bucket_name}"
+}
+
+resource "aws_iam_role" "github_terraform" {
+  name = local.terraform_role_name
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Principal = { Federated = data.aws_iam_openid_connect_provider.github.arn }
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:${var.github_repository}:environment:${var.github_environment}"
+        }
+      }
+    }]
+  })
+
+  tags = {
+    Name = local.terraform_role_name
+  }
+}
+
+resource "aws_iam_role_policy" "github_terraform" {
+  name = "ras-backend-dev-terraform-deploy"
+  role = aws_iam_role.github_terraform.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "ReadRegionalDeploymentMetadata"
+        Effect    = "Allow"
+        Action    = ["ec2:Describe*", "rds:Describe*", "ecr:DescribeRepositories", "ecr:ListTagsForResource", "lambda:GetFunction", "lambda:GetPolicy", "apigateway:GET", "ssm:DescribeParameters", "ssm:GetParameter"]
+        Resource  = "*"
+        Condition = local.resource_region_condition
+      },
+      {
+        Sid      = "ReadGithubAndProjectIam"
+        Effect   = "Allow"
+        Action   = ["sts:GetCallerIdentity", "iam:GetOpenIDConnectProvider", "iam:GetRole", "iam:GetInstanceProfile", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole"]
+        Resource = "*"
+      },
+      {
+        Sid      = "ReadStateBucketConfiguration"
+        Effect   = "Allow"
+        Action   = ["s3:GetBucketLocation", "s3:GetBucketTagging", "s3:GetBucketVersioning", "s3:GetEncryptionConfiguration", "s3:GetBucketPublicAccessBlock", "s3:GetBucketOwnershipControls", "s3:ListBucket"]
+        Resource = local.state_bucket_arn
+      },
+      {
+        Sid      = "InspectTerraformStateBucket"
+        Effect   = "Allow"
+        Action   = "s3:ListAllMyBuckets"
+        Resource = "*"
+      },
+      {
+        Sid       = "CreateTaggedProjectNetworkingAndHost"
+        Effect    = "Allow"
+        Action    = ["ec2:CreateVpc", "ec2:CreateSubnet", "ec2:CreateInternetGateway", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup", "ec2:CreateTags", "ec2:RunInstances"]
+        Resource  = "*"
+        Condition = merge(local.resource_region_condition, local.project_tag_condition)
+      },
+      {
+        Sid      = "ConfigureTaggedProjectNetworkingAndHost"
+        Effect   = "Allow"
+        Action   = ["ec2:ModifyVpcAttribute", "ec2:ModifySubnetAttribute", "ec2:AttachInternetGateway", "ec2:AssociateRouteTable", "ec2:CreateRoute", "ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress", "ec2:ModifyInstanceAttribute"]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"               = var.aws_region
+            "ec2:ResourceTag/Project"           = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
+          }
+        }
+      },
+      {
+        Sid       = "CreateTaggedProjectRds"
+        Effect    = "Allow"
+        Action    = ["rds:CreateDBInstance", "rds:CreateDBSubnetGroup", "rds:AddTagsToResource"]
+        Resource  = [local.db_arn, "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subgrp:ras-backend-private-db"]
+        Condition = merge(local.resource_region_condition, local.project_tag_condition)
+      },
+      {
+        Sid      = "ModifyOnlyTaggedProjectRds"
+        Effect   = "Allow"
+        Action   = "rds:ModifyDBInstance"
+        Resource = local.db_arn
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"     = var.aws_region
+            "aws:ResourceTag/Project" = "RAS-backend"
+          }
+        }
+      },
+      {
+        Sid       = "ManageProjectIamRoles"
+        Effect    = "Allow"
+        Action    = ["iam:CreateRole", "iam:TagRole", "iam:UntagRole", "iam:CreateInstanceProfile", "iam:TagInstanceProfile", "iam:UntagInstanceProfile"]
+        Resource  = concat(local.runtime_role_arns, [local.host_instance_profile_arn])
+        Condition = local.project_tag_condition
+      },
+      {
+        Sid      = "ConfigureOnlyProjectIamRoles"
+        Effect   = "Allow"
+        Action   = ["iam:GetRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:GetRolePolicy", "iam:DeleteRolePolicy", "iam:GetInstanceProfile", "iam:AddRoleToInstanceProfile", "iam:RemoveRoleFromInstanceProfile", "iam:ListInstanceProfilesForRole"]
+        Resource = concat(local.runtime_role_arns, [local.host_instance_profile_arn])
+      },
+      {
+        Sid      = "PassOnlyToRuntimeServices"
+        Effect   = "Allow"
+        Action   = "iam:PassRole"
+        Resource = local.runtime_role_arns
+        Condition = {
+          StringEquals = { "iam:PassedToService" = ["ec2.amazonaws.com", "lambda.amazonaws.com"] }
+        }
+      },
+      {
+        Sid      = "AttachSsmCoreToProjectHost"
+        Effect   = "Allow"
+        Action   = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+        Resource = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/ras-backend-dev-host"]
+        Condition = {
+          ArnEquals = { "iam:PolicyARN" = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore" }
+        }
+      },
+      {
+        Sid      = "GetEcrUploadToken"
+        Effect   = "Allow"
+        Action   = "ecr:GetAuthorizationToken"
+        Resource = "*"
+      },
+      {
+        Sid       = "ManageProjectEcr"
+        Effect    = "Allow"
+        Action    = ["ecr:CreateRepository", "ecr:PutLifecyclePolicy", "ecr:GetLifecyclePolicy", "ecr:TagResource"]
+        Resource  = local.ecr_repo_arn
+        Condition = local.resource_region_condition
+      },
+      {
+        Sid       = "ManageProjectParameters"
+        Effect    = "Allow"
+        Action    = ["ssm:PutParameter", "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource"]
+        Resource  = local.ssm_arn
+        Condition = local.resource_region_condition
+      },
+      {
+        Sid       = "ManageProjectLambda"
+        Effect    = "Allow"
+        Action    = ["lambda:CreateFunction", "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration", "lambda:AddPermission", "lambda:RemovePermission", "lambda:TagResource", "lambda:UntagResource", "lambda:ListTags"]
+        Resource  = local.lambda_arn
+        Condition = local.resource_region_condition
+      },
+      {
+        Sid      = "ManageProjectHttpApi"
+        Effect   = "Allow"
+        Action   = ["apigateway:GET", "apigateway:POST", "apigateway:PUT", "apigateway:PATCH"]
+        Resource = "arn:aws:apigateway:${var.aws_region}::/apis*"
+      },
+      {
+        Sid       = "ManageProjectLambdaLogs"
+        Effect    = "Allow"
+        Action    = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogGroups"]
+        Resource  = "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/ras-backend-dev-*:*"
+        Condition = local.resource_region_condition
+      },
+      {
+        Sid      = "CreateAndMaintainPrivateTerraformState"
+        Effect   = "Allow"
+        Action   = ["s3:CreateBucket", "s3:PutBucketTagging", "s3:PutBucketPublicAccessBlock", "s3:PutBucketOwnershipControls", "s3:PutEncryptionConfiguration", "s3:PutBucketVersioning"]
+        Resource = local.state_bucket_arn
+      },
+      {
+        Sid      = "ReadAndWriteOnlyDeploymentState"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = ["${local.state_bucket_arn}/ras-backend/dev/terraform.tfstate", "${local.state_bucket_arn}/ras-backend/dev/terraform.tfstate.tflock"]
+      },
+      {
+        Sid      = "ReleaseDeploymentStateLock"
+        Effect   = "Allow"
+        Action   = "s3:DeleteObject"
+        Resource = "${local.state_bucket_arn}/ras-backend/dev/terraform.tfstate.tflock"
+      }
+    ]
+  })
+}
+
+resource "aws_s3_bucket" "terraform_state" {
+  bucket = var.state_bucket_name
+  tags = {
+    Name = var.state_bucket_name
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "terraform_state" {
+  bucket                  = aws_s3_bucket.terraform_state.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "terraform_state" {
+  bucket = aws_s3_bucket.terraform_state.id
+  rule { object_ownership = "BucketOwnerEnforced" }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "terraform_state" {
+  bucket = aws_s3_bucket.terraform_state.id
+  rule {
+    apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
+  }
+}
+
+resource "aws_s3_bucket_versioning" "terraform_state" {
+  bucket = aws_s3_bucket.terraform_state.id
+  versioning_configuration { status = "Enabled" }
+}
