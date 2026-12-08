@@ -88,8 +88,32 @@ resource "aws_iam_role_policy" "github_terraform" {
       {
         Sid       = "CreateTaggedProjectNetworkingAndHost"
         Effect    = "Allow"
-        Action    = ["ec2:CreateVpc", "ec2:CreateSubnet", "ec2:CreateInternetGateway", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup", "ec2:CreateTags", "ec2:RunInstances"]
+        Action    = ["ec2:CreateVpc", "ec2:CreateInternetGateway", "ec2:CreateTags", "ec2:RunInstances"]
         Resource  = "*"
+        Condition = merge(local.resource_region_condition, local.project_tag_condition)
+      },
+      {
+        Sid      = "CreateNetworkChildrenOnlyInsideTaggedProjectVpc"
+        Effect   = "Allow"
+        Action   = ["ec2:CreateSubnet", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup"]
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:vpc/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"               = var.aws_region
+            "ec2:ResourceTag/Project"           = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
+          }
+        }
+      },
+      {
+        Sid    = "TagNewNetworkChildrenForThisDeployment"
+        Effect = "Allow"
+        Action = ["ec2:CreateSubnet", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup"]
+        Resource = [
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subnet/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:route-table/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*",
+        ]
         Condition = merge(local.resource_region_condition, local.project_tag_condition)
       },
       {
@@ -171,7 +195,7 @@ resource "aws_iam_role_policy" "github_terraform" {
       {
         Sid       = "ManageProjectParameters"
         Effect    = "Allow"
-        Action    = ["ssm:PutParameter", "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource"]
+        Action    = ["ssm:PutParameter", "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:ListTagsForResource"]
         Resource  = local.ssm_arn
         Condition = local.resource_region_condition
       },
@@ -187,6 +211,12 @@ resource "aws_iam_role_policy" "github_terraform" {
         Effect   = "Allow"
         Action   = ["apigateway:GET", "apigateway:POST", "apigateway:PUT", "apigateway:PATCH"]
         Resource = "arn:aws:apigateway:${var.aws_region}::/apis*"
+      },
+      {
+        Sid      = "TagProjectHttpApi"
+        Effect   = "Allow"
+        Action   = ["apigateway:GET", "apigateway:POST", "apigateway:PUT"]
+        Resource = "arn:aws:apigateway:${var.aws_region}::/tags/*"
       },
       {
         Sid       = "ManageProjectLambdaLogs"
