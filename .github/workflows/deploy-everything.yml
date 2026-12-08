@@ -117,7 +117,7 @@ jobs:
   provision-publish-deploy:
     name: Provision, publish, migrate, and deploy
     needs: build-and-test
-    if: ${{ always() && (inputs.run_mode == 'deploy-only' || (inputs.run_mode == 'full-deploy' && needs.build-and-test.result == 'success')) }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && (inputs.run_mode == 'deploy-only' || (inputs.run_mode == 'full-deploy' && needs.build-and-test.result == 'success')) }}
     runs-on: ubuntu-latest
     environment: development-publish
     permissions:
@@ -233,6 +233,81 @@ jobs:
             -backend-config="region=$AWS_REGION" \
             -backend-config="encrypt=true" \
             -backend-config="use_lockfile=true"
+      - name: Verify and clear taint only for unchanged deployment secrets
+        working-directory: infra/terraform/dev
+        env:
+          EXPECTED_APP_SECRETS: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
+          EXPECTED_DATABASE_PASSWORD: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
+        run: |
+          set -euo pipefail
+          state_file="$RUNNER_TEMP/ras-state.json"
+          tainted_file="$RUNNER_TEMP/ras-tainted-addresses.txt"
+          trap 'rm -f "$state_file" "$tainted_file"' EXIT
+          terraform state pull > "$state_file"
+          python - "$state_file" "$tainted_file" <<'PY'
+          import json, sys
+          allowed = {
+              "aws_ssm_parameter.application_secrets",
+              "module.database.aws_ssm_parameter.master_password",
+          }
+          state = json.load(open(sys.argv[1], encoding="utf-8"))
+          tainted = []
+          unexpected = []
+          for resource in state.get("resources", []):
+              prefix = resource.get("module", "")
+              address = ".".join(part for part in (prefix, resource["type"], resource["name"]) if part)
+              for instance in resource.get("instances", []):
+                  if instance.get("status") == "tainted":
+                      (tainted if address in allowed else unexpected).append(address)
+          if unexpected:
+              sys.exit("Refusing to clear unexpected tainted Terraform resources: " + ", ".join(sorted(set(unexpected))))
+          with open(sys.argv[2], "w", encoding="utf-8") as output:
+              output.write("\n".join(sorted(set(tainted))))
+              if tainted:
+                  output.write("\n")
+          print(f"Verified Terraform state; {len(set(tainted))} allowed secret parameter(s) require reconciliation.")
+          PY
+          verify_parameter() {
+            local name="$1"
+            local expected="$2"
+            local value_file tags_file
+            value_file="$(mktemp "$RUNNER_TEMP/ras-parameter.XXXXXX")"
+            tags_file="$(mktemp "$RUNNER_TEMP/ras-tags.XXXXXX")"
+            trap 'rm -f "$value_file" "$tags_file"' RETURN
+            aws ssm get-parameter --region "$AWS_REGION" --name "$name" --with-decryption --query 'Parameter.Value' --output text > "$value_file"
+            aws ssm list-tags-for-resource --region "$AWS_REGION" --resource-type Parameter --resource-id "$name" > "$tags_file"
+            PARAM_EXPECTED="$expected" python - "$value_file" "$tags_file" <<'PY'
+          import json, os, pathlib, sys
+          actual = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").rstrip("\r\n")
+          if actual != os.environ["PARAM_EXPECTED"]:
+              sys.exit("Stored deployment secret differs from the configured secret; refusing state reconciliation.")
+          tags = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")).get("TagList", [])
+          actual_tags = {tag["Key"]: tag["Value"] for tag in tags}
+          required = {"Project": "RAS-backend", "DeploymentSession": "ras-dev", "Owner": "RAS-project-owner"}
+          if any(actual_tags.get(key) != value for key, value in required.items()):
+              sys.exit("Stored parameter ownership tags do not match this deployment; refusing state reconciliation.")
+          PY
+            trap - RETURN
+            rm -f "$value_file" "$tags_file"
+          }
+          while IFS= read -r address; do
+            case "$address" in
+              aws_ssm_parameter.application_secrets)
+                verify_parameter '/ras-backend/dev/application-secrets' "$EXPECTED_APP_SECRETS"
+                ;;
+              module.database.aws_ssm_parameter.master_password)
+                verify_parameter '/ras-backend/dev/database-master-password' "$EXPECTED_DATABASE_PASSWORD"
+                ;;
+              *) echo "Refusing unexpected tainted address: $address" >&2; exit 1 ;;
+            esac
+            terraform state untaint "$address"
+          done < "$tainted_file"
+          rm -f "$state_file" "$tainted_file"
+          trap - EXIT
+      - name: Terraform validate and create authoritative plan
+        working-directory: infra/terraform/dev
+        run: |
+          set -euo pipefail
           terraform validate -no-color
           terraform plan -input=false -no-color -out="$RUNNER_TEMP/ras-dev.tfplan"
           terraform show -json "$RUNNER_TEMP/ras-dev.tfplan" > "$RUNNER_TEMP/ras-dev-plan.json"
@@ -363,7 +438,7 @@ jobs:
   android-apk:
     name: Test and build Android release APK against deployed API
     needs: provision-publish-deploy
-    if: ${{ needs.provision-publish-deploy.result == 'success' && (inputs.run_mode == 'deploy-only' || inputs.run_mode == 'full-deploy') }}
+    if: ${{ github.ref == 'refs/heads/main' && needs.provision-publish-deploy.result == 'success' && (inputs.run_mode == 'deploy-only' || inputs.run_mode == 'full-deploy') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
