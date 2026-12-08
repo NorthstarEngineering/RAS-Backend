@@ -42,7 +42,7 @@ resource "aws_iam_role" "github_terraform" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:${var.github_repository}:environment:${var.github_environment}"
+          "token.actions.githubusercontent.com:sub" = "repo:NorthstarEngineering@341364035/RAS-Backend@1414575415:environment:${var.github_environment}"
         }
       }
     }]
@@ -70,7 +70,7 @@ resource "aws_iam_role_policy" "github_terraform" {
       {
         Sid      = "ReadGithubAndProjectIam"
         Effect   = "Allow"
-        Action   = ["sts:GetCallerIdentity", "iam:GetOpenIDConnectProvider", "iam:GetRole", "iam:GetInstanceProfile", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole"]
+        Action   = ["sts:GetCallerIdentity", "iam:ListOpenIDConnectProviders", "iam:GetOpenIDConnectProvider", "iam:GetRole", "iam:GetInstanceProfile", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole"]
         Resource = "*"
       },
       {

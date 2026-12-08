@@ -38,3 +38,12 @@
 - Errors/resolution: early plan assertion counted no-op entries as unexpected; corrected to check only actual changes. Provider cache validation initially lacked TF_DATA_DIR; reran with initialized cache and passed. GitHub API had transient timeout; retries succeeded. No deployment run has tested current changes.
 - Files changed: `.github/workflows/deploy-everything.yml`, `infra/terraform/bootstrap/`, `docs/DEPLOYMENT_EXECUTION.md`, this individual log. No termination workflow changes.
 - Next: commit/push scoped files, run deploy workflow on `main`, inspect failure logs and repeat fixes. No application stack or database is currently deployed.
+
+
+### OIDC and Terraform read permission recovery — 2026-12-09
+
+- Agent: Codex. Task: investigate deployment run 48178377065 failure and resume deploy loop.
+- Evidence: CloudTrail showed GitHub subject `repo:NorthstarEngineering@341364035/RAS-Backend@1414575415:environment:development-publish`; trust used the unqualified repository subject. After correcting trust, Terraform reported missing `iam:ListOpenIDConnectProviders`.
+- Resolution: bootstrap Terraform trust now uses the observed exact subject. Added `iam:ListOpenIDConnectProviders` to read-only GitHub/IAM metadata permissions. Applied the one-resource IAM inline policy update (0 creates, 0 destroys).
+- Verification: `terraform fmt`, validate, and plan passed. Plan actions: only `aws_iam_role_policy.github_terraform` update. Apply passed. AWS read-back confirmed exact GitHub OIDC subject and the new list permission.
+- Next: commit/push the bootstrap change and rerun deployment; inspect and fix the next actual workflow failure.

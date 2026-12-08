@@ -53,3 +53,11 @@ The workflows fail closed before provisioning unless AWS OIDC identity, isolated
 - Workflow updates: use the Terraform role for infrastructure, read the publisher role ARN from Terraform output before switching credentials, make state-bucket setup repeatable and owner checked, allow Terraform no-op entries, and remove the missing usage-row hard stop.
 - Local verification: workflow YAML parse PASS; `git diff --check` PASS; bootstrap fmt/validate/plan PASS. No GitHub deployment run has tested these changes; application deployment is not claimed.
 - Next: commit and push only owned files, dispatch deploy workflow, inspect run logs, fix and rerun failures. Termination remains paused.
+
+
+## OIDC and Terraform permission fix — 2026-12-09
+
+- Run 48178377065: Go/PostgreSQL CI passed; AWS OIDC failed due to token subject including GitHub owner/repository numeric IDs.
+- Updated bootstrap trust policy to the exact CloudTrail-observed subject. Terraform planning then exposed missing read-only `iam:ListOpenIDConnectProviders`; added it.
+- Verification: bootstrap Terraform format/validate/plan pass; latest plan contained only one in-place update to the Terraform role policy; apply completed with zero creates/deletes. AWS read-back confirms role trust and permission.
+- Next: commit/push and rerun deployment. No application resources deployed yet.
