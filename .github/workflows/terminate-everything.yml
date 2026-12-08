@@ -1,0 +1,161 @@
+name: Terminate RAS deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Dry run prints a reviewed destroy plan. Destroy requires separate confirmations and environment approval.
+        required: true
+        type: choice
+        default: dry-run
+        options:
+          - dry-run
+          - destroy
+      confirm_destroy:
+        description: For destroy only, type DESTROY RAS DEVELOPMENT
+        required: false
+        type: string
+      confirm_database_data_loss:
+        description: If RDS is in the plan, type DELETE RAS DEVELOPMENT DATABASE DATA
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ras-development-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  reviewed-termination:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ras-termination
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+      TF_VAR_app_secret_json: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
+      TF_VAR_database_master_password: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Require correct operation confirmation
+        env:
+          OPERATION: ${{ inputs.operation }}
+          CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
+          AWS_TERRAFORM_ROLE_TO_ASSUME: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          TERMINATION_REVIEW_GATE: ${{ vars.TERMINATION_REVIEW_GATE }}
+          APP_SECRET: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
+          DB_PASSWORD: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test "$AWS_REGION" = 'eu-west-3' || { echo 'Refusing an unexpected region.' >&2; exit 1; }
+          test -n "$AWS_TERRAFORM_ROLE_TO_ASSUME" || { echo 'Missing ras-termination AWS_TERRAFORM_ROLE_TO_ASSUME.' >&2; exit 1; }
+          test -n "$APP_SECRET" || { echo 'Missing ras-termination TF_VAR_APP_SECRET_JSON secret.' >&2; exit 1; }
+          test -n "$DB_PASSWORD" || { echo 'Missing ras-termination TF_VAR_DATABASE_MASTER_PASSWORD secret.' >&2; exit 1; }
+          if [ "$OPERATION" = destroy ]; then
+            test "$CONFIRM_DESTROY" = 'DESTROY RAS DEVELOPMENT' || { echo 'Destroy confirmation did not match.' >&2; exit 1; }
+            test "$TERMINATION_REVIEW_GATE" = 'required-reviewers-enabled' || { echo 'Configure required reviewers on the ras-termination environment and set TERMINATION_REVIEW_GATE=required-reviewers-enabled before any destroy run.' >&2; exit 1; }
+          elif [ "$OPERATION" != dry-run ]; then
+            echo "Unsupported operation: $OPERATION" >&2
+            exit 1
+          fi
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.0
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Verify target account and isolated state backend
+        run: |
+          set -euo pipefail
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          test "$account_id" = '109573999710' || { echo "Unexpected AWS account: $account_id" >&2; exit 1; }
+          bucket="ras-backend-tfstate-109573999710-${AWS_REGION}"
+          aws s3api head-bucket --bucket "$bucket" || { echo 'Deployment state bucket is missing; refusing to infer an empty deployment.' >&2; exit 1; }
+          echo "bucket=$bucket" >> "$GITHUB_ENV"
+      - name: Load deployment state and create fresh destroy plan
+        working-directory: infra/terraform/dev
+        run: |
+          set -euo pipefail
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=$bucket" \
+            -backend-config="key=ras-backend/dev/terraform.tfstate" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+          terraform state list
+          terraform plan -destroy -input=false -no-color -out="$RUNNER_TEMP/ras-dev-destroy.tfplan"
+          terraform show -json "$RUNNER_TEMP/ras-dev-destroy.tfplan" > "$RUNNER_TEMP/ras-dev-destroy.json"
+      - name: Enforce deployment-only ownership and retain shared state
+        id: safety
+        env:
+          PLAN_JSON: ${{ runner.temp }}/ras-dev-destroy.json
+          OPERATION: ${{ inputs.operation }}
+          CONFIRM_DATABASE: ${{ inputs.confirm_database_data_loss }}
+        run: |
+          set -euo pipefail
+          python - "$PLAN_JSON" "$OPERATION" "$CONFIRM_DATABASE" <<'PY'
+          import json, sys
+          plan = json.load(open(sys.argv[1], encoding="utf-8"))
+          operation, db_confirmation = sys.argv[2], sys.argv[3]
+          changes = [item for item in plan.get("resource_changes", []) if "delete" in item.get("change", {}).get("actions", [])]
+          violations = []
+          for item in changes:
+              address = item.get("address", "?")
+              before = item.get("change", {}).get("before") or {}
+              tags = before.get("tags") or before.get("tags_all") or {}
+              if address.startswith("aws_s3_bucket.") or ".aws_s3_bucket." in address:
+                  violations.append(f"Shared state bucket is in target: {address}")
+              if tags.get("Project") != "RAS-backend" or tags.get("DeploymentSession") != "ras-dev":
+                  violations.append(f"Missing exact RAS deployment ownership tags: {address}")
+          if violations:
+              print("\n".join(violations), file=sys.stderr)
+              sys.exit("Destroy safety check rejected the plan.")
+          rds = [item.get("address", "?") for item in changes if item.get("type") == "aws_db_instance"]
+          if rds and operation == "destroy" and db_confirmation != "DELETE RAS DEVELOPMENT DATABASE DATA":
+              sys.exit("RDS deletion would permanently delete database data. The separate data-loss confirmation is required.")
+          if operation == "destroy" and not changes:
+              sys.exit("No deployment-owned resources exist in this state; refusing a misleading destroy success.")
+          print(f"Ownership check PASS: {len(changes)} deployment-tagged resource(s) targeted; shared Terraform state is outside this root.")
+          if rds:
+              print("WARNING: RDS and its database data are in the reviewed plan.")
+          if operation == "dry-run":
+              print("DRY RUN ONLY: destroy plan was not applied.")
+          PY
+      - name: Require protected-environment approval before destroy
+        if: inputs.operation == 'destroy'
+        run: |
+          echo 'This job uses the ras-termination GitHub environment. Configure required reviewers in repository Environment settings; the environment approval must be completed before this step runs.'
+      - name: Apply only the fresh ownership-checked destroy plan
+        if: inputs.operation == 'destroy'
+        working-directory: infra/terraform/dev
+        run: terraform apply -input=false -auto-approve "$RUNNER_TEMP/ras-dev-destroy.tfplan"
+      - name: Write termination report
+        if: always()
+        run: |
+          mkdir -p reports
+          {
+            echo '# RAS termination workflow report'
+            echo
+            echo "- Operation: ${{ inputs.operation }}"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Region: ${AWS_REGION:-not verified}"
+            echo '- Existing AWS resources outside the isolated Terraform state were not targeted.'
+            echo '- Terraform state bucket and history are retained.'
+            echo '- A dry run does not terminate resources.'
+          } > reports/termination.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ras-termination-report-${{ github.run_id }}
+          path: reports/termination.md
+          if-no-files-found: ignore

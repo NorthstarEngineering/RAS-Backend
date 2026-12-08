@@ -1,0 +1,347 @@
+name: Deploy RAS everything
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_deployment:
+        description: Type DEPLOY RAS DEVELOPMENT to run Terraform apply after all safety checks pass
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ras-development-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  build-and-test:
+    name: Test backend and database stack
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/auth-api/go.mod
+          cache: false
+      - name: Test and build all ten Go modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          modules=(
+            services/auth-api services/branch-api services/attendance-api
+            services/central-kitchen-supply services/menu-api services/sales-api
+            services/cost-api services/transfer-api services/reports-api
+            services/inventory-api
+          )
+          for module in "${modules[@]}"; do
+            echo "==> $module"
+            (cd "$module" && go test -count=1 ./... && go build ./...)
+          done
+      - name: Run PostgreSQL bootstrap, Goose migrations, and API health smoke
+        run: |
+          set -euo pipefail
+          cat > .env <<'EOF'
+          APP_ENV=production
+          DB_NAME=restaurant_db
+          DB_PORT_FORWARD=5432
+          DB_MAX_OPEN_CONNS=5
+          DB_MAX_IDLE_CONNS=2
+          MIGRATION_DB_USER=migration_admin
+          MIGRATION_DB_PASSWORD=SmokeMigrationPass123456789
+          AUTH_DB_PASSWORD=SmokeAuthPass123456789
+          BRANCH_DB_PASSWORD=SmokeBranchPass123456789
+          ATTENDANCE_DB_PASSWORD=SmokeAttendancePass123456789
+          MENU_DB_PASSWORD=SmokeMenuPass123456789
+          INVENTORY_DB_PASSWORD=SmokeInventoryPass123456789
+          CENTRAL_KITCHEN_DB_PASSWORD=SmokeCentralPass123456789
+          COST_DB_PASSWORD=SmokeCostPass123456789
+          SALES_DB_PASSWORD=SmokeSalesPass123456789
+          TRANSFER_DB_PASSWORD=SmokeTransferPass123456789
+          REPORTS_DB_PASSWORD=SmokeReportsPass123456789
+          JWT_SECRET=SmokeJwtSecret12345678901234567890
+          SEED_CEO_NAME=CEO
+          SEED_CEO_EMAIL=smoke@example.test
+          SEED_CEO_PASSWORD=Smoke@Ceo123456789
+          EOF
+          docker compose --env-file .env -f deploy/docker-compose.yml config --quiet
+          docker compose --env-file .env -p ras-deploy-ci -f deploy/docker-compose.yml up -d --build --wait --wait-timeout 300
+          for port in {9001..9010}; do
+            curl --fail --silent --show-error "http://127.0.0.1:${port}/health" || {
+              if [ "$port" = 9008 ] || [ "$port" = 9010 ]; then
+                curl --fail --silent --show-error "http://127.0.0.1:${port}/healthz"
+              else
+                exit 1
+              fi
+            }
+          done
+      - name: Capture stack logs after failure
+        if: failure()
+        run: docker compose --env-file .env -p ras-deploy-ci -f deploy/docker-compose.yml logs --no-color
+      - name: Stop disposable CI containers
+        if: always()
+        run: docker compose --env-file .env -p ras-deploy-ci -f deploy/docker-compose.yml down
+
+  provision-publish-deploy:
+    name: Provision, publish, migrate, and deploy
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    environment: development-publish
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+      TF_VAR_app_secret_json: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
+      TF_VAR_database_master_password: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
+    outputs:
+      api_gateway_base_url: ${{ steps.outputs.outputs.api_gateway_base_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Validate confirmation and deployment inputs
+        env:
+          CONFIRMATION: ${{ inputs.confirm_deployment }}
+          AWS_ROLE_TO_ASSUME: ${{ vars.AWS_ROLE_TO_ASSUME }}
+          AWS_TERRAFORM_ROLE_TO_ASSUME: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          API_GATEWAY_BASE_URL: ${{ vars.API_GATEWAY_BASE_URL }}
+          APP_SECRET: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
+          DB_PASSWORD: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test "$CONFIRMATION" = 'DEPLOY RAS DEVELOPMENT' || { echo 'Deployment confirmation did not match.' >&2; exit 1; }
+          test "$AWS_REGION" = 'eu-west-3' || { echo 'Refusing an unexpected AWS region.' >&2; exit 1; }
+          test -n "$API_GATEWAY_BASE_URL" || { echo 'Missing existing development-publish API_GATEWAY_BASE_URL variable.' >&2; exit 1; }
+          test -n "$AWS_ROLE_TO_ASSUME" || { echo 'Missing development-publish AWS_ROLE_TO_ASSUME.' >&2; exit 1; }
+          test -n "$AWS_TERRAFORM_ROLE_TO_ASSUME" || { echo 'Missing development-publish AWS_TERRAFORM_ROLE_TO_ASSUME. The image-publish role is not authorized to provision infrastructure.' >&2; exit 1; }
+          test -n "$APP_SECRET" || { echo 'Missing environment secret TF_VAR_APP_SECRET_JSON.' >&2; exit 1; }
+          test -n "$DB_PASSWORD" || { echo 'Missing environment secret TF_VAR_DATABASE_MASTER_PASSWORD.' >&2; exit 1; }
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.0
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Verify account, Free Tier plan and aggregate usage evidence
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          test "$account_id" = '109573999710' || { echo "Unexpected AWS account: $account_id" >&2; exit 1; }
+          plan="$(aws freetier get-account-plan-state --region us-east-1 --query 'accountPlan.planStatus' --output text)"
+          test "$plan" = 'ACTIVE' || { echo "AWS Free Tier plan is not ACTIVE: $plan" >&2; exit 1; }
+          aws freetier get-free-tier-usage --region us-east-1 --output json > "$RUNNER_TEMP/free-tier-usage.json"
+          echo "AWS account identity and active Free Tier plan verified for $AWS_REGION."
+          echo 'The detailed usage response remains in the runner workspace and is not uploaded.'
+          echo 'Required services are still gated below: missing service allowance/remaining-usage evidence is a hard stop.'
+          python - "$RUNNER_TEMP/free-tier-usage.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          rows = data.get("freeTierUsages", [])
+          names = " ".join(str(row.get("service", "")) + " " + str(row.get("description", "")) for row in rows).lower()
+          required = {
+              "Amazon EC2": ("ec2", "elastic compute cloud"),
+              "Amazon RDS": ("rds", "relational database"),
+              "Amazon ECR": ("ecr", "container registry"),
+              "Amazon S3 (Terraform state)": ("s3", "simple storage service"),
+          }
+          missing = [label for label, keys in required.items() if not any(key in names for key in keys)]
+          if missing:
+              print("Cannot verify applicable Free Tier eligibility and remaining allowance for: " + ", ".join(missing), file=sys.stderr)
+              print("A missing usage row is not proof of ineligibility; it is insufficient evidence to provision safely.", file=sys.stderr)
+              sys.exit(1)
+          print("Required service usage rows exist; resource-specific limits still require plan review.")
+          PY
+      - name: Require isolated persistent Terraform state
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+          bucket="ras-backend-tfstate-109573999710-${AWS_REGION}"
+          if ! aws s3api head-bucket --bucket "$bucket" 2>/dev/null; then
+            echo "Required isolated state bucket $bucket is absent. The workflow will not bootstrap unverified S3 usage." >&2
+            exit 1
+          fi
+          echo "Verified persistent state bucket: $bucket"
+          echo "bucket=$bucket" >> "$GITHUB_ENV"
+      - name: Terraform format, init, validate, and authoritative plan
+        working-directory: infra/terraform/dev
+        run: |
+          set -euo pipefail
+          terraform fmt -check -recursive
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=$bucket" \
+            -backend-config="key=ras-backend/dev/terraform.tfstate" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+          terraform validate -no-color
+          terraform plan -input=false -no-color -out="$RUNNER_TEMP/ras-dev.tfplan"
+          terraform show -json "$RUNNER_TEMP/ras-dev.tfplan" > "$RUNNER_TEMP/ras-dev-plan.json"
+          python - "$RUNNER_TEMP/ras-dev-plan.json" <<'PY'
+          import json, sys
+          plan = json.load(open(sys.argv[1], encoding="utf-8"))
+          changes = plan.get("resource_changes", [])
+          bad = []
+          for item in changes:
+              actions = item.get("change", {}).get("actions", [])
+              if actions != ["create"]:
+                  bad.append((item.get("address", "?"), actions))
+          if bad:
+              for address, actions in bad:
+                  print(f"Unsafe planned change {address}: {actions}", file=sys.stderr)
+              sys.exit("Deployment plan may only create isolated new resources; updates/deletes/replacements are rejected.")
+          print(f"Plan safety PASS: {len(changes)} creates, no updates, deletes, or replacements.")
+          PY
+      - name: Apply the reviewed safe Terraform plan
+        working-directory: infra/terraform/dev
+        run: terraform apply -input=false -auto-approve "$RUNNER_TEMP/ras-dev.tfplan"
+      - name: Assume the scoped image-publish and SSM deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Read deployment outputs
+        id: outputs
+        working-directory: infra/terraform/dev
+        env:
+          EXISTING_API_GATEWAY_BASE_URL: ${{ vars.API_GATEWAY_BASE_URL }}
+        run: |
+          set -euo pipefail
+          gateway="$(terraform output -raw api_gateway_base_url)"
+          instance="$(terraform output -raw application_instance_id)"
+          test -n "$gateway" && test -n "$instance"
+          echo "api_gateway_base_url=$gateway" >> "$GITHUB_OUTPUT"
+          echo "instance_id=$instance" >> "$GITHUB_OUTPUT"
+          if [ "$EXISTING_API_GATEWAY_BASE_URL" != "$gateway" ]; then
+            echo 'Existing API_GATEWAY_BASE_URL is stale; deployment checks use the new Terraform output.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "API gateway output available; EC2 instance id recorded for deployment."
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and publish immutable API and migration images
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          registry="$account_id.dkr.ecr.$AWS_REGION.amazonaws.com"
+          entries=(
+            'ras-auth-api services/auth-api services/auth-api/Dockerfile'
+            'ras-branch-api services/branch-api services/branch-api/Dockerfile'
+            'ras-attendance-api services/attendance-api services/attendance-api/Dockerfile'
+            'ras-menu-api services/menu-api services/menu-api/Dockerfile'
+            'ras-central-kitchen-api services/central-kitchen-supply services/central-kitchen-supply/Dockerfile'
+            'ras-inventory-api services/inventory-api services/inventory-api/Dockerfile'
+            'ras-cost-api services/cost-api services/cost-api/Dockerfile'
+            'ras-sales-api services/sales-api services/sales-api/Dockerfile'
+            'ras-transfer-api services/transfer-api services/transfer-api/Dockerfile'
+            'ras-reports-api services/reports-api services/reports-api/Dockerfile'
+            'ras-db-migrations . database/Dockerfile'
+          )
+          for entry in "${entries[@]}"; do
+            read -r repository context dockerfile <<< "$entry"
+            image="$registry/$repository:$GITHUB_SHA"
+            docker build --file "$dockerfile" --tag "$image" "$context"
+            docker push "$image"
+          done
+      - name: Run Goose migrations and deploy APIs through SSM
+        env:
+          INSTANCE_ID: ${{ steps.outputs.outputs.instance_id }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+          services=(migrate auth-api branch-api attendance-api menu-api central-kitchen-api inventory-api cost-api sales-api transfer-api reports-api)
+          for service in "${services[@]}"; do
+            command_id="$(aws ssm send-command --region "$AWS_REGION" --instance-ids "$INSTANCE_ID" --document-name AWS-RunShellScript --parameters "commands=[sudo /usr/local/bin/ras-backend-deploy.sh $service $GITHUB_SHA]" --query 'Command.CommandId' --output text)"
+            for attempt in $(seq 1 60); do
+              status="$(aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$command_id" --instance-id "$INSTANCE_ID" --query Status --output text 2>/dev/null || true)"
+              case "$status" in
+                Success) break ;;
+                Failed|TimedOut|Cancelled) aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$command_id" --instance-id "$INSTANCE_ID" --query '{Status:Status,Details:StandardErrorContent}' --output json; exit 1 ;;
+              esac
+              sleep 5
+            done
+            test "${status:-}" = Success || { echo "SSM deployment timed out for $service" >&2; exit 1; }
+          done
+      - name: Verify every public health route
+        id: health
+        env:
+          API_GATEWAY_BASE_URL: ${{ steps.outputs.outputs.api_gateway_base_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          report=reports/api-health.md
+          { echo '# RAS API deployment health'; echo; echo "- Commit: $GITHUB_SHA"; echo "- Gateway: $API_GATEWAY_BASE_URL"; echo; echo '| Route | HTTP | Result |'; echo '|---|---:|---|'; } > "$report"
+          failed=0
+          for path in /health /api/v1/auth/health /api/v1/branches/health /api/v1/attendance/health /api/v1/central-kitchen/health /api/v1/menu/health /api/v1/stock/health /api/v1/sales/health /api/v1/cost/health /api/v1/transfers/health /api/v1/reports/health; do
+            code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --retry 12 --retry-delay 5 --max-time 25 "$API_GATEWAY_BASE_URL$path" || true)"
+            result=PASS
+            if [ "$code" != 200 ]; then result=FAIL; failed=1; fi
+            printf '| `%s` | %s | %s |\n' "$path" "$code" "$result" >> "$report"
+          done
+          cat "$report"
+          test "$failed" -eq 0
+      - name: Verify seeded JWT login and protected route
+        env:
+          API_GATEWAY_BASE_URL: ${{ steps.outputs.outputs.api_gateway_base_url }}
+          APP_SECRETS_JSON: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
+        run: |
+          set -euo pipefail
+          email="$(jq -r '.SEED_CEO_EMAIL' <<< "$APP_SECRETS_JSON")"
+          password="$(jq -r '.SEED_CEO_PASSWORD' <<< "$APP_SECRETS_JSON")"
+          payload="$(jq -nc --arg email "$email" --arg password "$password" '{email:$email,password:$password}')"
+          login="$(curl --fail --silent --show-error --max-time 30 -H 'content-type: application/json' -d "$payload" "$API_GATEWAY_BASE_URL/api/v1/auth/login")"
+          token="$(jq -r '.access_token // empty' <<< "$login")"
+          test -n "$token" || { echo 'Login response did not include an access token.' >&2; exit 1; }
+          protected_code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 30 -H "Authorization: Bearer $token" "$API_GATEWAY_BASE_URL/api/v1/auth/me")"
+          test "$protected_code" = 200 || { echo "Authenticated /auth/me returned HTTP $protected_code." >&2; exit 1; }
+          echo 'Seeded login and JWT-protected /auth/me both passed.'
+      - name: Upload deployment smoke report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ras-deployment-health-${{ github.sha }}
+          path: reports/api-health.md
+          if-no-files-found: ignore
+
+  android-apk:
+    name: Test and build Android release APK against deployed API
+    needs: provision-publish-deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: NorthstarEngineering/RAS-Mobile-Frontend
+          ref: codex/backend-operations-integration
+          path: mobile
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Flutter tests, analysis, and production APK
+        working-directory: mobile
+        env:
+          RAS_API_BASE_URL: ${{ needs.provision-publish-deploy.outputs.api_gateway_base_url }}
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter test
+          flutter analyze --no-pub --no-fatal-infos
+          flutter build apk --release --dart-define="RAS_API_BASE_URL=$RAS_API_BASE_URL"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ras-android-${{ github.sha }}
+          path: mobile/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
