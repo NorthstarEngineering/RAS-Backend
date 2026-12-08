@@ -36,8 +36,8 @@ jobs:
       contents: read
       id-token: write
     env:
-      AWS_REGION: ${{ vars.AWS_REGION }}
-      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-3' }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION || 'eu-west-3' }}
       TF_VAR_app_secret_json: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
       TF_VAR_database_master_password: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
     steps:
@@ -49,7 +49,7 @@ jobs:
           OPERATION: ${{ inputs.operation }}
           CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
           AWS_TERRAFORM_ROLE_TO_ASSUME: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
-          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-3' }}
           TERMINATION_REVIEW_GATE: ${{ vars.TERMINATION_REVIEW_GATE }}
           APP_SECRET: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
           DB_PASSWORD: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
@@ -73,7 +73,7 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
-          aws-region: ${{ vars.AWS_REGION }}
+          aws-region: ${{ env.AWS_REGION }}
       - name: Verify target account and isolated state backend
         run: |
           set -euo pipefail
