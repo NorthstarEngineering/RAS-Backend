@@ -14,6 +14,7 @@ import (
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 
+	"github.com/NorthstarEngineering/RAS-Backend/services/cost-api/internal/authn"
 	"github.com/NorthstarEngineering/RAS-Backend/services/cost-api/internal/cost"
 	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
@@ -31,6 +32,10 @@ func main() {
 	}
 	defer db.Close()
 	log.Println("✅ Connected to PostgreSQL")
+	jwtSecret := []byte(os.Getenv("JWT_SECRET"))
+	if len(jwtSecret) < 32 {
+		log.Fatal("JWT_SECRET must be set and at least 32 bytes long")
+	}
 
 	repo := cost.NewRepository(db)
 	svc := cost.NewService(db, repo)
@@ -48,6 +53,7 @@ func main() {
 	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
 
 	api := router.Group("/api/v1")
+	api.Use(authn.Middleware(jwtSecret))
 	handler.RegisterRoutes(api)
 
 	log.Println("🚀 Cost API listening on :9007")

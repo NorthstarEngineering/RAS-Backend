@@ -19,6 +19,13 @@ type CheckOutRequest struct {
 	EmployeeID string `json:"employee_id" binding:"required,uuid"`
 }
 
+type AttendanceHistoryResponse struct {
+	Records  []AttendanceRecordResponse `json:"records"`
+	Total    int                        `json:"total"`
+	Page     int                        `json:"page"`
+	PageSize int                        `json:"page_size"`
+}
+
 // AdjustDeductionRequest — PATCH /api/v1/attendance/deductions/{id}
 // Ref: FR-DED-006, FR-DED-007, FR-DED-008, FR-DED-009
 type AdjustDeductionRequest struct {

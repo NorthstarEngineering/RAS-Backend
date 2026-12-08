@@ -21,6 +21,11 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	port := getEnv("PORT", "8080")
+	jwtSecret := []byte(os.Getenv("JWT_SECRET"))
+	if len(jwtSecret) < 32 {
+		logger.Error("JWT_SECRET must contain at least 32 bytes")
+		os.Exit(1)
+	}
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		logger.Error("DATABASE_URL is required")
@@ -43,7 +48,7 @@ func main() {
 	repo := inventory.NewRepository(db)
 	// TODO: replace the placeholders with real adapters (catalog service, users service).
 	svc := inventory.NewService(repo, inventory.NoopCatalog{}, inventory.NoopUserDirectory{}, logger)
-	h := inventory.NewHandler(svc, logger)
+	h := inventory.NewHandler(svc, logger, jwtSecret)
 
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
@@ -93,4 +98,3 @@ func getEnv(k, def string) string {
 	}
 	return def
 }
-

@@ -72,6 +72,29 @@ func TestQASupplyRequestHandlerRejectsInvalidReceivedQuantity(t *testing.T) {
 	supplyRequestQAAssertError(t, res, http.StatusBadRequest, "invalid_payload")
 }
 
+func TestQASupplyRequestListResponseIncludesLineItems(t *testing.T) {
+	requested, approved, received := 5.0, 4.0, 3.0
+	repo := &supplyRequestQARepositoryStub{requests: []*SupplyRequest{{
+		ID: "request-1", BranchID: "11111111-1111-4111-8111-111111111111", Status: "APPROVED",
+		Items: []*SupplyRequestItem{{ID: "item-1", GoodID: "22222222-2222-4222-8222-222222222222", RequestedQty: requested, ApprovedQty: &approved, ReceivedQty: &received}},
+	}}}
+	res := supplyRequestQARequest(supplyRequestQARouter(NewService(nil, repo), "CEO"), http.MethodGet, "/api/v1/supply/requests", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", res.Code, http.StatusOK, res.Body.String())
+	}
+	var response []SupplyRequestResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil {
+		t.Fatalf("body is not a supply request list: %v; body=%s", err, res.Body.String())
+	}
+	if len(response) != 1 || len(response[0].Items) != 1 {
+		t.Fatalf("list response = %+v, want one request with one line item", response)
+	}
+	got := response[0].Items[0]
+	if got.ID != "item-1" || got.GoodID != "22222222-2222-4222-8222-222222222222" || got.RequestedQty != requested || got.ApprovedQty == nil || *got.ApprovedQty != approved || got.ReceivedQty == nil || *got.ReceivedQty != received {
+		t.Fatalf("list line item = %+v, want full item quantities and IDs", got)
+	}
+}
+
 func TestQASupplyRequestHandlersRejectUnauthorizedRoles(t *testing.T) {
 	validUUID := "11111111-1111-4111-8111-111111111111"
 	tests := []struct {
@@ -211,7 +234,12 @@ func TestQASupplyRequestResponseMapsApprovalAndReceiptQuantities(t *testing.T) {
 type supplyRequestQARepositoryStub struct {
 	Repository
 	request  *SupplyRequest
+	requests []*SupplyRequest
 	getCalls int
+}
+
+func (r *supplyRequestQARepositoryStub) ListSupplyRequests(_ context.Context) ([]*SupplyRequest, error) {
+	return r.requests, nil
 }
 
 func (r *supplyRequestQARepositoryStub) GetSupplyRequestByID(_ context.Context, _ string) (*SupplyRequest, error) {

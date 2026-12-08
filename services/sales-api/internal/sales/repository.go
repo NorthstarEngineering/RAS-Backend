@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 )
 
 // ============================================================
@@ -17,16 +18,19 @@ type Repository interface {
 	// Shifts
 	CreateShift(ctx context.Context, tx *sqlx.Tx, shift *Shift) error
 	GetShiftByID(ctx context.Context, id string) (*Shift, error)
+	ListShifts(ctx context.Context, filter HistoryFilter) ([]Shift, int, error)
 	UpdateShiftStatus(ctx context.Context, tx *sqlx.Tx, id, status string) error
 
 	// Sales
 	CreateSale(ctx context.Context, tx *sqlx.Tx, sale *Sale) error
 	CreateSaleItem(ctx context.Context, tx *sqlx.Tx, item *SaleItem) error
+	ListSales(ctx context.Context, filter HistoryFilter) ([]Sale, map[string][]SaleItem, int, error)
 	GetShiftSalesTotal(ctx context.Context, shiftID string) (float64, float64, error) // Gross, Discount
 
 	// Discounts
 	CreateDiscount(ctx context.Context, tx *sqlx.Tx, discount *Discount) error
 	GetDiscountByID(ctx context.Context, id string) (*Discount, error)
+	ListDiscounts(ctx context.Context, filter HistoryFilter) ([]Discount, int, error)
 	CancelDiscount(ctx context.Context, tx *sqlx.Tx, id, reason, actorID string) error
 
 	// Menu (للحصول على السعر التاريخي)
@@ -77,6 +81,20 @@ func (r *postgresRepo) GetShiftByID(ctx context.Context, id string) (*Shift, err
 	return &shift, nil
 }
 
+func (r *postgresRepo) ListShifts(ctx context.Context, f HistoryFilter) ([]Shift, int, error) {
+	where := ` WHERE ($1::uuid IS NULL OR branch_id = $1::uuid) AND ($2 = '' OR status = $2)`
+	var total int
+	if err := r.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM shifts`+where, optionalUUID(f.BranchID), f.Status); err != nil {
+		return nil, 0, fmt.Errorf("count shifts: %w", err)
+	}
+	items := make([]Shift, 0)
+	query := `SELECT id, branch_id, manager_id, status, opened_at, closed_at, opening_float, created_at, updated_at FROM shifts` + where + ` ORDER BY opened_at DESC, id DESC LIMIT $3 OFFSET $4`
+	if err := r.db.SelectContext(ctx, &items, query, optionalUUID(f.BranchID), f.Status, f.PageSize, (f.Page-1)*f.PageSize); err != nil {
+		return nil, 0, fmt.Errorf("list shifts: %w", err)
+	}
+	return items, total, nil
+}
+
 func (r *postgresRepo) UpdateShiftStatus(ctx context.Context, tx *sqlx.Tx, id, status string) error {
 	const q = `UPDATE shifts SET status = $2, updated_at = NOW() WHERE id = $1`
 	_, err := tx.ExecContext(ctx, q, id, status)
@@ -115,6 +133,36 @@ func (r *postgresRepo) GetShiftSalesTotal(ctx context.Context, shiftID string) (
 	return gross, discount, err
 }
 
+func (r *postgresRepo) ListSales(ctx context.Context, f HistoryFilter) ([]Sale, map[string][]SaleItem, int, error) {
+	where := ` WHERE ($1::uuid IS NULL OR s.branch_id = $1::uuid) AND ($2::uuid IS NULL OR s.shift_id = $2::uuid)`
+	var total int
+	if err := r.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM sales s`+where, optionalUUID(f.BranchID), optionalUUID(f.ShiftID)); err != nil {
+		return nil, nil, 0, fmt.Errorf("count sales: %w", err)
+	}
+	sales := make([]Sale, 0)
+	query := `SELECT s.id, s.shift_id, s.branch_id, s.channel, s.gross_amount, s.discount_amount, s.net_amount, s.created_by, s.created_at FROM sales s` + where + ` ORDER BY s.created_at DESC, s.id DESC LIMIT $3 OFFSET $4`
+	if err := r.db.SelectContext(ctx, &sales, query, optionalUUID(f.BranchID), optionalUUID(f.ShiftID), f.PageSize, (f.Page-1)*f.PageSize); err != nil {
+		return nil, nil, 0, fmt.Errorf("list sales: %w", err)
+	}
+	itemsBySale := make(map[string][]SaleItem, len(sales))
+	if len(sales) == 0 {
+		return sales, itemsBySale, total, nil
+	}
+	ids := make([]string, len(sales))
+	for i := range sales {
+		ids[i] = sales[i].ID
+		itemsBySale[sales[i].ID] = make([]SaleItem, 0)
+	}
+	var items []SaleItem
+	if err := r.db.SelectContext(ctx, &items, `SELECT id, sale_id, menu_item_id, quantity, unit_price, total_price, created_at FROM sale_items WHERE sale_id = ANY($1) ORDER BY created_at, id`, pq.Array(ids)); err != nil {
+		return nil, nil, 0, fmt.Errorf("list sale items: %w", err)
+	}
+	for _, item := range items {
+		itemsBySale[item.SaleID] = append(itemsBySale[item.SaleID], item)
+	}
+	return sales, itemsBySale, total, nil
+}
+
 // ============================================================
 // Discounts Queries
 // ============================================================
@@ -139,6 +187,28 @@ func (r *postgresRepo) GetDiscountByID(ctx context.Context, id string) (*Discoun
 		return nil, err
 	}
 	return &d, nil
+}
+
+func (r *postgresRepo) ListDiscounts(ctx context.Context, f HistoryFilter) ([]Discount, int, error) {
+	where := ` WHERE ($1::uuid IS NULL OR sh.branch_id = $1::uuid) AND ($2::uuid IS NULL OR d.shift_id = $2::uuid) AND ($3 = '' OR d.status = $3)`
+	from := ` FROM discounts d JOIN shifts sh ON sh.id = d.shift_id`
+	var total int
+	if err := r.db.GetContext(ctx, &total, `SELECT COUNT(*)`+from+where, optionalUUID(f.BranchID), optionalUUID(f.ShiftID), f.Status); err != nil {
+		return nil, 0, fmt.Errorf("count discounts: %w", err)
+	}
+	items := make([]Discount, 0)
+	query := `SELECT d.id, d.shift_id, d.amount, d.reason, d.status, d.canceled_reason, d.canceled_by, d.created_by, d.created_at, d.updated_at` + from + where + ` ORDER BY d.created_at DESC, d.id DESC LIMIT $4 OFFSET $5`
+	if err := r.db.SelectContext(ctx, &items, query, optionalUUID(f.BranchID), optionalUUID(f.ShiftID), f.Status, f.PageSize, (f.Page-1)*f.PageSize); err != nil {
+		return nil, 0, fmt.Errorf("list discounts: %w", err)
+	}
+	return items, total, nil
+}
+
+func optionalUUID(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 func (r *postgresRepo) CancelDiscount(ctx context.Context, tx *sqlx.Tx, id, reason, actorID string) error {

@@ -11,24 +11,45 @@ import (
 )
 
 type attendanceQARepo struct {
-	openRecord      *AttendanceRecord
-	todayRecord     *AttendanceRecord
-	recordByID      *AttendanceRecord
-	deduction       *Deduction
-	openErr         error
-	todayErr        error
-	recordErr       error
-	deductionErr    error
-	createErr       error
-	checkoutErr     error
-	createDedErr    error
-	updateDedErr    error
-	openReads       int
-	todayReads      int
-	createRecordN   int
-	updateCheckoutN int
-	createDedN      int
-	updateDedN      int
+	openRecord        *AttendanceRecord
+	todayRecord       *AttendanceRecord
+	recordByID        *AttendanceRecord
+	deduction         *Deduction
+	openErr           error
+	todayErr          error
+	recordErr         error
+	deductionErr      error
+	createErr         error
+	checkoutErr       error
+	createDedErr      error
+	updateDedErr      error
+	openReads         int
+	todayReads        int
+	createRecordN     int
+	updateCheckoutN   int
+	createDedN        int
+	updateDedN        int
+	historyRecords    []AttendanceRecord
+	historyTotal      int
+	historyDeductions map[string]*Deduction
+	historyFilter     AttendanceHistoryFilter
+	historyReads      int
+}
+
+func (r *attendanceQARepo) ListAttendanceHistory(_ context.Context, filter AttendanceHistoryFilter) ([]AttendanceRecord, int, error) {
+	r.historyReads++
+	r.historyFilter = filter
+	return r.historyRecords, r.historyTotal, nil
+}
+
+func (r *attendanceQARepo) ListHistoryDeductions(_ context.Context, ids []string) (map[string]*Deduction, error) {
+	result := make(map[string]*Deduction)
+	for _, id := range ids {
+		if d := r.historyDeductions[id]; d != nil {
+			result[id] = d
+		}
+	}
+	return result, nil
 }
 
 func (r *attendanceQARepo) GetOpenRecord(context.Context, string) (*AttendanceRecord, error) {

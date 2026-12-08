@@ -107,3 +107,28 @@ The app host is managed through SSM Session Manager. The lifecycle command uses 
 The database and application passwords are stored as Standard SecureString SSM parameters. Terraform state also contains sensitive values; keep the encrypted server-side state and DPAPI laptop backup private. Back up state after a successful apply and again after destroy. Do not print secret parameter values.
 
 After endpoint checks, destroy only the application Terraform stack using a reviewed `terraform plan -destroy` and `terraform destroy`. This permanently deletes the disposable RDS database without a final snapshot. The separately bootstrapped S3 state bucket and its versioned state history must remain. Do not delete that bucket as part of application cleanup.
+
+## Manual GitHub Actions backend deployment
+
+`.github/workflows/deploy-development.yml` is a manual backend publish/deploy
+workflow. It runs uncached Go tests and builds for all ten API modules, builds
+and publishes the ten API images plus the Goose migration image, runs migrations
+and deploys through SSM, then checks all public API health routes. It does not
+provision Terraform infrastructure. Infrastructure and the OIDC publishing
+role must exist first; `scripts/aws-dev.ps1 infra-up` creates/configures the
+`development-publish` GitHub environment after a reviewed Terraform apply.
+
+The workflow reads these **environment variables** from the GitHub environment
+`development-publish` (no GitHub secret is required by the image-publish job):
+
+- `AWS_ROLE_TO_ASSUME` — Terraform output `github_actions_publish_role_arn`.
+- `AWS_REGION` — `eu-west-3` for the prepared deployment.
+- `API_GATEWAY_BASE_URL` — Terraform output
+  `github_actions_api_gateway_base_url`.
+
+Select **Actions → Deploy AWS development stack → Run workflow** on `main`.
+The action is manual-only and serialized so two deployment runs cannot replace
+the same host at once. A successful run uploads an endpoint smoke report
+artifact. It requires the source and Dockerfiles on the selected commit and the
+Terraform-managed EC2 host, RDS, ECR, API Gateway, Lambdas, and SSM permissions
+to be ready.

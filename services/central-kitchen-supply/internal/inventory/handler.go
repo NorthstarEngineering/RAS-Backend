@@ -41,6 +41,11 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 	}
 	supply := r.Group("/supply")
 	{
+		// Flutter compatibility routes. The canonical /requests routes remain available.
+		supply.GET("", h.listFlutterSupplyRequests)
+		supply.GET("/:id", h.getFlutterSupplyRequest)
+		supply.POST("/:id/receive", h.receiveFlutterSupplyRequest)
+		supply.POST("/:id/reject", h.rejectFlutterSupplyRequest)
 		supply.POST("/requests", h.createSupplyRequest)
 		supply.GET("/requests", h.listSupplyRequests)
 		supply.PATCH("/requests/:id/approve", h.approveSupplyRequest)
@@ -48,6 +53,207 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 		supply.PATCH("/requests/:id/receive", h.receiveSupplyRequest)
 		supply.PATCH("/requests/:id/reject", h.rejectSupplyRequest)
 	}
+}
+
+func requireSupplyRead(c *gin.Context) bool {
+	switch c.GetString(CtxUserRole) {
+	case "CEO", "SUPPLY_MANAGER", "BRANCH_MANAGER":
+		return true
+	default:
+		writeError(c, http.StatusForbidden, "forbidden", "role is not allowed to view supply requests")
+		return false
+	}
+}
+
+func (h *Handler) listFlutterSupplyRequests(c *gin.Context) {
+	if !requireSupplyRead(c) {
+		return
+	}
+	requests, err := h.svc.ListSupplyRequests(c.Request.Context())
+	if err != nil {
+		writeDomainError(c, err)
+		return
+	}
+
+	branchFilter := strings.TrimSpace(c.Query("branch_id"))
+	role := c.GetString(CtxUserRole)
+	if role == "BRANCH_MANAGER" {
+		branchFilter = c.GetString(CtxBranchID)
+		if branchFilter == "" {
+			writeError(c, http.StatusForbidden, "forbidden", "branch manager token has no branch scope")
+			return
+		}
+	}
+	statusFilter, ok := normalizeSupplyStatusFilter(c.Query("status"))
+	if !ok {
+		writeError(c, http.StatusBadRequest, "invalid_payload", "unsupported supply status filter")
+		return
+	}
+	search := strings.ToLower(strings.TrimSpace(c.Query("search")))
+	response := make([]FlutterSupplyRequestResponse, 0, len(requests))
+	for _, request := range requests {
+		if branchFilter != "" && !strings.EqualFold(request.BranchID, branchFilter) {
+			continue
+		}
+		if statusFilter != "" && !strings.EqualFold(request.Status, statusFilter) {
+			continue
+		}
+		if search != "" && !supplyRequestMatchesSearch(request, search) {
+			continue
+		}
+		response = append(response, request.ToFlutterResponse())
+	}
+	c.JSON(http.StatusOK, response)
+}
+
+func normalizeSupplyStatusFilter(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", true
+	case "pending", "draft":
+		return "PENDING", true
+	case "preparing", "approved":
+		return "APPROVED", true
+	case "in_transit", "shipped":
+		return "SHIPPED", true
+	case "received", "completed", "fulfilled":
+		return "FULFILLED", true
+	case "rejected":
+		return "REJECTED", true
+	default:
+		return "", false
+	}
+}
+
+func supplyRequestMatchesSearch(request *SupplyRequest, search string) bool {
+	if strings.Contains(strings.ToLower(request.ID), search) ||
+		strings.Contains(strings.ToLower(request.BranchName), search) ||
+		strings.Contains(strings.ToLower(request.BranchID), search) {
+		return true
+	}
+	if request.Notes != nil && strings.Contains(strings.ToLower(*request.Notes), search) {
+		return true
+	}
+	for _, item := range request.Items {
+		if strings.Contains(strings.ToLower(item.GoodName), search) || strings.Contains(strings.ToLower(item.GoodID), search) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Handler) getFlutterSupplyRequest(c *gin.Context) {
+	if !requireSupplyRead(c) {
+		return
+	}
+	request, err := h.svc.repo.GetSupplyRequestByID(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		writeDomainError(c, err)
+		return
+	}
+	if request == nil {
+		writeError(c, http.StatusNotFound, "not_found", "supply request not found")
+		return
+	}
+	if c.GetString(CtxUserRole) == "BRANCH_MANAGER" && request.BranchID != c.GetString(CtxBranchID) {
+		writeError(c, http.StatusForbidden, "forbidden", "request is outside the authenticated branch")
+		return
+	}
+	c.JSON(http.StatusOK, request.ToFlutterResponse())
+}
+
+type flutterReceiveSupplyRequest struct {
+	Checked         *bool `json:"checked"`
+	Confirmed       *bool `json:"confirmed"`
+	Items           []flutterReceiveSupplyItem `json:"items"`
+}
+
+type flutterReceiveSupplyItem struct {
+	ItemID           string   `json:"item_id"`
+	ItemIDCamel      string   `json:"itemId"`
+	ReceivedQty      *float64 `json:"received_qty"`
+	ReceivedQtyCamel *float64 `json:"receivedQuantity"`
+}
+
+func (h *Handler) receiveFlutterSupplyRequest(c *gin.Context) {
+	var req flutterReceiveSupplyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_payload", err.Error())
+		return
+	}
+	checked := req.Checked
+	if checked == nil {
+		checked = req.Confirmed
+	}
+	if checked == nil || !*checked {
+		writeError(c, http.StatusBadRequest, "invalid_payload", "supply inspection must be confirmed before receipt")
+		return
+	}
+	actorID, actorRole, ok := requireAuditActor(c, "BRANCH_MANAGER")
+	if !ok {
+		return
+	}
+	request, err := h.svc.repo.GetSupplyRequestByID(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		writeDomainError(c, err)
+		return
+	}
+	if request == nil {
+		writeError(c, http.StatusNotFound, "not_found", "supply request not found")
+		return
+	}
+	if actorRole == "BRANCH_MANAGER" && request.BranchID != c.GetString(CtxBranchID) {
+		writeError(c, http.StatusForbidden, "forbidden", "request is outside the authenticated branch")
+		return
+	}
+	items := make([]ReceiveItemInput, 0, len(req.Items))
+	for _, item := range req.Items {
+		itemID := item.ItemID
+		if itemID == "" {
+			itemID = item.ItemIDCamel
+		}
+		qty := item.ReceivedQty
+		if qty == nil {
+			qty = item.ReceivedQtyCamel
+		}
+		if itemID == "" || qty == nil {
+			writeError(c, http.StatusBadRequest, "invalid_payload", "each received item requires itemId and receivedQuantity")
+			return
+		}
+		items = append(items, ReceiveItemInput{ItemID: itemID, ReceivedQty: *qty})
+	}
+	if err := h.svc.ReceiveSupplyRequest(c.Request.Context(), ReceiveSupplyRequestInput{
+		RequestID: c.Param("id"), ActorID: actorID, ActorRole: actorRole, Items: items,
+	}); err != nil {
+		writeDomainError(c, err)
+		return
+	}
+	request, err = h.svc.repo.GetSupplyRequestByID(c.Request.Context(), c.Param("id"))
+	if err != nil || request == nil {
+		writeDomainError(c, errors.New("supply request could not be reloaded after receipt"))
+		return
+	}
+	c.JSON(http.StatusOK, request.ToFlutterResponse())
+}
+
+func (h *Handler) rejectFlutterSupplyRequest(c *gin.Context) {
+	actorID, actorRole, ok := requireAuditActor(c, "SUPPLY_MANAGER")
+	if !ok {
+		return
+	}
+	reason := strings.TrimSpace(c.Query("reason"))
+	if reason == "" {
+		writeError(c, http.StatusBadRequest, "validation_error", "rejection reason is required")
+		return
+	}
+	request, err := h.svc.RejectSupplyRequest(c.Request.Context(), RejectSupplyRequestInput{
+		RequestID: c.Param("id"), ActorID: actorID, ActorRole: actorRole, Reason: reason,
+	})
+	if err != nil {
+		writeDomainError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, request.ToFlutterResponse())
 }
 
 // ============================================================

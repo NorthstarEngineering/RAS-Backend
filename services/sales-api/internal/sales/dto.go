@@ -37,6 +37,37 @@ type CancelDiscountRequest struct {
 	Reason string `json:"reason" binding:"required"`
 }
 
+// HistoryFilter is populated from list query parameters after authorization scope
+// has been applied. Page numbering is one-based.
+type HistoryFilter struct {
+	Page     int
+	PageSize int
+	BranchID string
+	ShiftID  string
+	Status   string
+}
+
+type PaginatedShiftsResponse struct {
+	Items    []ShiftResponse `json:"items"`
+	Total    int             `json:"total"`
+	Page     int             `json:"page"`
+	PageSize int             `json:"page_size"`
+}
+
+type PaginatedSalesResponse struct {
+	Items    []SaleResponse `json:"items"`
+	Total    int            `json:"total"`
+	Page     int            `json:"page"`
+	PageSize int            `json:"page_size"`
+}
+
+type PaginatedDiscountsResponse struct {
+	Items    []DiscountResponse `json:"items"`
+	Total    int                `json:"total"`
+	Page     int                `json:"page"`
+	PageSize int                `json:"page_size"`
+}
+
 // CloseShiftRequest - إغلاق الوردية
 type CloseShiftRequest struct {
 	ShiftID   string `json:"shift_id" binding:"required,uuid"`

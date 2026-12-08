@@ -14,13 +14,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"inventory-api/internal/authn"
 )
 
 const (
-	HeaderUserID   = "X-User-ID"
-	HeaderUserRole = "X-User-Role"
-	HeaderBranchID = "X-Branch-ID"
-
 	actorKey     = "inventory.actor"
 	maxBodyBytes = 1 << 20 // 1 MB
 	dateLayout   = "2006-01-02"
@@ -34,61 +31,50 @@ func (e *RequestError) Error() string { return e.Msg }
 func badRequest(msg string) error { return &RequestError{Msg: msg} }
 
 type Handler struct {
-	svc *Service
-	log *slog.Logger
+	svc       *Service
+	log       *slog.Logger
+	jwtSecret []byte
 }
 
-func NewHandler(svc *Service, log *slog.Logger) *Handler {
-	return &Handler{svc: svc, log: log}
+func NewHandler(svc *Service, log *slog.Logger, jwtSecret []byte) *Handler {
+	return &Handler{svc: svc, log: log, jwtSecret: jwtSecret}
 }
 
 // RegisterRoutes mounts the inventory endpoints under the given group (e.g. /api/v1).
 func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/inventory", h.identity())
-	g.GET("", h.listInventory)                           // list screen: items (search, category, status)
-	g.GET("/summary", h.getSummary)                      // list screen: cards, tabs, category chips
-	g.GET("/items/:good_id", h.getItem)                  // details screen
+	g.GET("", h.listInventory)                            // list screen: items (search, category, status)
+	g.GET("/summary", h.getSummary)                       // list screen: cards, tabs, category chips
+	g.GET("/items/:good_id", h.getItem)                   // details screen
 	g.PATCH("/items/:good_id/settings", h.updateSettings) // safety level / capacity / location
-	g.POST("/movements", h.createMovement)               // IN / OUT / ADJUSTMENT
-	g.GET("/movements", h.listMovements)                 // movements screen (audit)
-	g.GET("/movements/summary", h.getMovementSummary)    // movements screen: cards
-	g.GET("/value", h.getValue)                          // valuation screen
+	g.POST("/movements", h.createMovement)                // IN / OUT / ADJUSTMENT
+	g.GET("/movements", h.listMovements)                  // movements screen (audit)
+	g.GET("/movements/summary", h.getMovementSummary)     // movements screen: cards
+	g.GET("/value", h.getValue)                           // valuation screen
 }
 
 // ==================== Identity ====================
 
-// identity reads the Gateway headers once and stores the Actor in the context.
+// identity verifies Auth's signed Bearer token and stores its Actor in the context.
 func (h *Handler) identity() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		actor, err := actorFromHeaders(c.Request.Header)
-		if err != nil {
-			h.fail(c, err)
+		scheme, token, ok := strings.Cut(c.GetHeader("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(token) == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": gin.H{"code": "UNAUTHORIZED", "message": "authentication required"}})
 			return
 		}
-		c.Set(actorKey, actor)
+		claims, err := authn.Verify(strings.TrimSpace(token), h.jwtSecret, time.Now())
+		if err != nil {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": gin.H{"code": "UNAUTHORIZED", "message": "invalid or expired token"}})
+			return
+		}
+		var branchID uuid.UUID
+		if claims.BranchID != "" {
+			branchID, _ = uuid.Parse(claims.BranchID)
+		}
+		c.Set(actorKey, Actor{UserID: claims.UserID, Role: Role(claims.Role), BranchID: branchID})
 		c.Next()
 	}
-}
-
-func actorFromHeaders(hdr http.Header) (Actor, error) {
-	userID, err := uuid.Parse(strings.TrimSpace(hdr.Get(HeaderUserID)))
-	if err != nil || userID == uuid.Nil {
-		return Actor{}, ErrMissingIdentity
-	}
-
-	role := Role(strings.ToUpper(strings.TrimSpace(hdr.Get(HeaderUserRole))))
-	if !role.IsValid() {
-		return Actor{}, ErrMissingIdentity
-	}
-
-	var branchID uuid.UUID
-	if raw := strings.TrimSpace(hdr.Get(HeaderBranchID)); raw != "" {
-		if branchID, err = uuid.Parse(raw); err != nil {
-			return Actor{}, ErrMissingIdentity
-		}
-	}
-
-	return Actor{UserID: userID, Role: role, BranchID: branchID}, nil
 }
 
 func actorFrom(c *gin.Context) Actor {

@@ -29,29 +29,34 @@ func (h *Handler) Register(r *gin.RouterGroup) {
 	g.POST("", h.create)
 	g.GET("", h.list)
 	g.GET("/stats", h.stats)
+	g.GET("/metrics", h.compatMetrics)
+	g.GET("/history", h.compatHistory)
+	g.GET("/branches", h.compatBranches)
+	g.GET("/items", h.compatItems)
 	g.GET("/:id", h.get)
+	g.POST("/:id/review", h.compatReview)
 	g.POST("/:id/approve", h.approve)
 	g.POST("/:id/reject", h.reject)
 	g.POST("/:id/send", h.send)
 	g.POST("/:id/receive", h.receive)
 }
 
-// IdentityMiddleware reads the identity injected by the API Gateway (no JWT handling here).
+// IdentityMiddleware maps the verified JWT claims into the transfer domain identity.
 func IdentityMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		userID, err := uuid.Parse(c.GetHeader("X-User-ID"))
+		userID, err := uuid.Parse(c.GetString("user_id"))
 		if err != nil {
 			respondError(c, ErrInvalidIdentity)
 			c.Abort()
 			return
 		}
-		role := strings.ToUpper(strings.TrimSpace(c.GetHeader("X-User-Role")))
+		role := strings.ToUpper(strings.TrimSpace(c.GetString("user_role")))
 		if role != RoleCEO && role != RoleBranchManager {
 			respondError(c, ErrInvalidIdentity)
 			c.Abort()
 			return
 		}
-		branchID, err := uuid.Parse(c.GetHeader("X-Branch-ID"))
+		branchID, err := uuid.Parse(c.GetString("branch_id"))
 		if err != nil {
 			branchID = uuid.Nil
 		}
@@ -216,6 +221,143 @@ func (h *Handler) stats(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": st})
 }
 
+// compatMetrics adds the field names consumed by the current Flutter dashboard
+// while using the same scoped calculations as the canonical /stats endpoint.
+func (h *Handler) compatMetrics(c *gin.Context) {
+	f, err := parseFilter(c)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	st, err := h.svc.Stats(c.Request.Context(), identityFrom(c), f)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{
+		"pending_review_count": st.PendingApproval,
+		"in_transit_count":     st.InTransit,
+		"received_count":       st.Received,
+		"total_transfers":      st.Total,
+		"total_quantity":       st.TotalQuantity,
+		"shortage_cases":       st.ShortageCases,
+		"match_rate":           st.MatchRate,
+	}})
+}
+
+// compatHistory returns terminal transfers only; active work remains on /transfers.
+func (h *Handler) compatHistory(c *gin.Context) {
+	f, err := parseFilter(c)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	items, err := h.svc.History(c.Request.Context(), identityFrom(c), f)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{"items": items, "page": f.Page, "limit": f.Limit}})
+}
+
+func (h *Handler) compatBranches(c *gin.Context) {
+	items, err := h.svc.Branches(c.Request.Context(), identityFrom(c))
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": items})
+}
+
+func (h *Handler) compatItems(c *gin.Context) {
+	raw := c.Query("branch_id")
+	if raw == "" {
+		raw = c.Query("branchId")
+	}
+	branchID, err := uuid.Parse(raw)
+	if err != nil {
+		respondBadRequest(c, errors.Join(ErrInvalidRequest, errors.New("branchId must be a valid UUID")))
+		return
+	}
+	items, err := h.svc.AvailableItems(c.Request.Context(), identityFrom(c), branchID)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": items})
+}
+
+type compatReviewRequest struct {
+	Approved           *bool              `json:"approved"`
+	Decision           string             `json:"decision"`
+	Notes              string             `json:"notes"`
+	ApprovedQuantities map[string]float64 `json:"approvedQuantities"`
+}
+
+func compatReviewRequestToDomain(id uuid.UUID, raw compatReviewRequest) (ApproveRequest, RejectRequest, bool, error) {
+	if raw.Approved == nil {
+		return ApproveRequest{}, RejectRequest{}, false, errors.Join(ErrInvalidRequest, errors.New("approved is required"))
+	}
+	decision := strings.ToLower(strings.TrimSpace(raw.Decision))
+	if decision == "" {
+		if *raw.Approved {
+			decision = "approved"
+		} else {
+			decision = "rejected"
+		}
+	}
+	if (*raw.Approved && decision != "approved") || (!*raw.Approved && decision != "rejected") {
+		return ApproveRequest{}, RejectRequest{}, false, errors.Join(ErrInvalidRequest, errors.New("decision must agree with approved"))
+	}
+	if decision == "rejected" {
+		reason := strings.TrimSpace(raw.Notes)
+		if reason == "" {
+			return ApproveRequest{}, RejectRequest{}, false, ErrReasonRequired
+		}
+		return ApproveRequest{}, RejectRequest{Reason: reason}, false, nil
+	}
+	var quantity *float64
+	for key, value := range raw.ApprovedQuantities {
+		transferID, err := uuid.Parse(key)
+		if err != nil {
+			return ApproveRequest{}, RejectRequest{}, false, errors.Join(ErrInvalidRequest, errors.New("approvedQuantities keys must be transfer UUIDs"))
+		}
+		if transferID == id {
+			q := value
+			quantity = &q
+		}
+	}
+	return ApproveRequest{ApprovedQuantity: quantity, Note: strings.TrimSpace(raw.Notes)}, RejectRequest{}, true, nil
+}
+
+func (h *Handler) compatReview(c *gin.Context) {
+	id, ok := transferID(c)
+	if !ok {
+		return
+	}
+	var raw compatReviewRequest
+	if err := c.ShouldBindJSON(&raw); err != nil {
+		respondBadRequest(c, err)
+		return
+	}
+	approve, reject, approved, err := compatReviewRequestToDomain(id, raw)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	var out *TransferDetail
+	if approved {
+		out, err = h.svc.Approve(c.Request.Context(), identityFrom(c), id, approve)
+	} else {
+		out, err = h.svc.Reject(c.Request.Context(), identityFrom(c), id, reject)
+	}
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": out})
+}
+
 func parseFilter(c *gin.Context) (ListFilter, error) {
 	var f ListFilter
 
@@ -234,8 +376,15 @@ func parseFilter(c *gin.Context) (ListFilter, error) {
 	}
 
 	f.Search = strings.TrimSpace(c.Query("q"))
+	if f.Search == "" {
+		f.Search = strings.TrimSpace(c.Query("search"))
+	}
 
-	if v := c.Query("branch_id"); v != "" { // used by CEO only; managers are scoped in the service
+	branchIDQuery := c.Query("branch_id")
+	if branchIDQuery == "" {
+		branchIDQuery = c.Query("branchId")
+	}
+	if v := branchIDQuery; v != "" { // used by CEO only; managers are scoped in the service
 		b, err := uuid.Parse(v)
 		if err != nil {
 			return f, errors.Join(ErrInvalidRequest, errors.New("invalid branch_id"))

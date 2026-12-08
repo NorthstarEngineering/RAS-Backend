@@ -13,6 +13,7 @@ import (
 	"os"
 
 	_ "github.com/NorthstarEngineering/RAS-Backend/services/menu-api/docs"
+	"github.com/NorthstarEngineering/RAS-Backend/services/menu-api/internal/authn"
 	"github.com/NorthstarEngineering/RAS-Backend/services/menu-api/internal/menu"
 	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
@@ -53,6 +54,11 @@ func main() {
 	defer db.Close()
 	log.Println("✅ Connected to PostgreSQL")
 
+	jwtSecret := []byte(os.Getenv("JWT_SECRET"))
+	if len(jwtSecret) < 32 {
+		log.Fatal("JWT_SECRET must be set and at least 32 bytes long")
+	}
+
 	repo := menu.NewRepository(db)
 	svc := menu.NewService(db, repo)
 	handler := menu.NewHandler(svc)
@@ -67,6 +73,7 @@ func main() {
 	})
 
 	api := router.Group("/api/v1")
+	api.Use(authn.Middleware(jwtSecret))
 	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler, ginSwagger.URL("/swagger/doc.json")))
 	handler.RegisterRoutes(api)
 

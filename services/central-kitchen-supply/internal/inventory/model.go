@@ -61,6 +61,7 @@ type InventoryMovement struct {
 type SupplyRequest struct {
 	ID        string    `db:"id" json:"id"`
 	BranchID  string    `db:"branch_id" json:"branch_id"`
+	BranchName string   `db:"branch_name" json:"branch_name,omitempty"`
 	Status    string    `db:"status" json:"status"` // PENDING, APPROVED, SHIPPED, FULFILLED, REJECTED
 	CreatedBy string    `db:"created_by" json:"created_by"`
 	Notes     *string   `db:"notes" json:"notes,omitempty"`
@@ -78,6 +79,9 @@ type SupplyRequestItem struct {
 	RequestedQty float64  `db:"requested_qty" json:"requested_qty"`
 	ApprovedQty  *float64 `db:"approved_qty" json:"approved_qty,omitempty"`
 	ReceivedQty  *float64 `db:"received_qty" json:"received_qty,omitempty"` // ← موجود
+	GoodName     string   `db:"good_name" json:"good_name,omitempty"`
+	Unit         string   `db:"unit" json:"unit,omitempty"`
+	UnitCost     float64  `db:"unit_cost" json:"unit_cost,omitempty"`
 
 	CreatedAt time.Time `db:"created_at" json:"created_at"`
 }

@@ -245,7 +245,7 @@ function Ensure-StateBucket {
         try { $null = Invoke-Aws s3api put-bucket-encryption --bucket $stateBucket --server-side-encryption-configuration "file://$encryptionPath" }
         finally { Remove-Item -LiteralPath $encryptionPath -Force -ErrorAction SilentlyContinue }
         $taggingPath = Join-Path $env:TEMP ("ras-state-tags-" + [guid]::NewGuid().ToString('N') + '.json')
-        $tagging = @{ TagSet = @(@{ Key = 'Project'; Value = 'RAS-backend' }, @{ Key = 'Purpose'; Value = 'terraform-state' }, @{ Key = 'Environment'; Value = 'development' }) } | ConvertTo-Json -Depth 5 -Compress
+        $tagging = @{ TagSet = @(@{ Key = 'Project'; Value = 'RAS-backend' }, @{ Key = 'DeploymentSession'; Value = 'ras-dev' }, @{ Key = 'Owner'; Value = 'RAS-project-owner' }, @{ Key = 'Purpose'; Value = 'terraform-state' }, @{ Key = 'Environment'; Value = 'development' }) } | ConvertTo-Json -Depth 5 -Compress
         [System.IO.File]::WriteAllText($taggingPath, $tagging, [System.Text.UTF8Encoding]::new($false))
         try { $null = Invoke-Aws s3api put-bucket-tagging --bucket $stateBucket --tagging "file://$taggingPath" }
         finally { Remove-Item -LiteralPath $taggingPath -Force -ErrorAction SilentlyContinue }
@@ -256,7 +256,7 @@ function Ensure-StateBucket {
 
 function New-ReviewedPlan {
     $stateBucket = Ensure-StateBucket
-    $null = Invoke-Terraform init -input=false "-backend-config=bucket=$stateBucket" "-backend-config=key=ras-backend/dev/terraform.tfstate" "-backend-config=region=$Region"
+    $null = Invoke-Terraform init -reconfigure -input=false "-backend-config=bucket=$stateBucket" "-backend-config=key=ras-backend/dev/terraform.tfstate" "-backend-config=region=$Region"
     if ($Action -eq 'down') {
         $null = Invoke-Terraform plan -destroy -input=false "-var-file=terraform.tfvars" "-var-file=$secretFile" "-var=aws_region=$Region" "-var=protect_database=false" "-out=$planPath"
     } elseif ($Action -eq 'down-preserve-data') {
@@ -398,7 +398,7 @@ function Invoke-GitHubDevelopmentDeploy {
 }
 
 if ($Action -in @('up', 'infra-up')) {
-    $dirty = @(git -C $repoRoot status --porcelain -- services database deploy/aws-dev-deploy.sh infra/terraform)
+    $dirty = @(git -C $repoRoot status --porcelain -- services database deploy/aws-dev-deploy.sh infra/terraform/dev infra/terraform/modules)
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Git status.' }
     if ($dirty.Count -gt 0) { throw 'Commit or merge backend, migration, deployment, and Terraform changes before using this repeatable deploy command.' }
     $imageTag = if ($ImageTag) { $ImageTag } else { (git -C $repoRoot rev-parse HEAD).Trim() }
@@ -636,7 +636,7 @@ elseif ($Action -eq 'down-preserve-data') {
 }
 else {
     $stateBucket = Ensure-StateBucket
-    Invoke-Terraform init -input=false "-backend-config=bucket=$stateBucket" "-backend-config=key=ras-backend/dev/terraform.tfstate" "-backend-config=region=$Region"
+    Invoke-Terraform init -reconfigure -input=false "-backend-config=bucket=$stateBucket" "-backend-config=key=ras-backend/dev/terraform.tfstate" "-backend-config=region=$Region"
     $stateKey = 'ras-backend/dev/terraform.tfstate'
     $stateObjects = Invoke-Aws s3api list-objects-v2 --bucket $stateBucket --prefix $stateKey --query 'Contents[].Key' --output text
     $stateExists = @($stateObjects -split '\s+' | Where-Object { $_ -eq $stateKey }).Count -gt 0

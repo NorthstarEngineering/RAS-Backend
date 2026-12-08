@@ -5,9 +5,10 @@ locals {
 }
 
 resource "aws_ecr_repository" "this" {
-  for_each             = local.repository_names
-  name                 = each.value
-  force_delete         = true
+  for_each = local.repository_names
+  name     = each.value
+  # Keep repositories and image history protected from accidental Terraform destroy.
+  force_delete         = false
   image_tag_mutability = "IMMUTABLE"
   image_scanning_configuration { scan_on_push = false }
   encryption_configuration { encryption_type = "AES256" }

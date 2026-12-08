@@ -1,7 +1,7 @@
 # Restaurant Backend API Contract
 
-Version: 1.1 (security correction)
-Last updated: 2026-10-13
+Version: 1.2 (attendance history)
+Last updated: 2026-12-07
 
 ## Services
 
@@ -59,6 +59,7 @@ The token is locally verified by Branch and Attendance using the shared secret; 
 |---|---|---|
 | POST | `/api/v1/attendance/check-in` | CEO, Branch Manager; service checks BM token branch against employee branch |
 | POST | `/api/v1/attendance/check-out` | CEO, Branch Manager; service checks BM token branch against employee branch |
+| GET | `/api/v1/attendance/history` | CEO; Branch Manager restricted to JWT branch |
 | PATCH | `/api/v1/attendance/deductions/:id` | CEO, Branch Manager; BM branch scope |
 | POST | `/api/v1/employees` | CEO, Branch Manager; BM branch inherited |
 | GET | `/api/v1/employees` | CEO, Branch Manager; BM branch scope |
@@ -72,7 +73,9 @@ The token is locally verified by Branch and Attendance using the shared secret; 
 | PATCH | `/api/v1/overtime/:id/approve` | CEO, Branch Manager; BM branch scope |
 | PATCH | `/api/v1/overtime/:id/reject` | CEO, Branch Manager; BM branch scope |
 
-Attendance Swagger UI is available at `/swagger/index.html`. The generated OpenAPI files describe request/response schemas; this route table records the server-side bearer authorization added in this release.
+`GET /api/v1/attendance/history` query parameters: optional `branch_id` (CEO filter; BM may only specify its own branch), `employee_id`, inclusive `from_date` and `to_date` (`YYYY-MM-DD`), `status` (`open` or `closed`), `page` (default 1), and `page_size` (default 25, maximum 100). Dates are compared to the stored `work_date`. The response is `{ "records": [AttendanceRecordResponse...], "total": n, "page": n, "page_size": n }`; each record includes the existing fields and an optional nested `deduction` object when a deduction exists.
+
+Attendance Swagger UI is available at `/swagger/index.html`. The handler has OpenAPI annotations for this route; the checked-in generated OpenAPI files still need regeneration. The route table records the server-side bearer authorization.
 
 The Branch Manager check-in/check-out branch-scope guard and focused service tests are included. The user-provided WSL run reports the Attendance package passed; this session could not independently rerun the suite.
 

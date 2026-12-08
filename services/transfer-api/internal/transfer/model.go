@@ -53,7 +53,7 @@ const (
 	RoleBranchManager = "BRANCH_MANAGER"
 )
 
-// Identity is built from the gateway headers (X-User-ID, X-User-Role, X-Branch-ID).
+// Identity is built from verified JWT claims populated by the API middleware.
 type Identity struct {
 	UserID   uuid.UUID
 	Role     string
@@ -138,6 +138,31 @@ type Stats struct {
 	TotalQuantity   float64 `db:"total_quantity" json:"total_quantity"`
 	ShortageCases   int     `db:"shortage_cases" json:"shortage_cases"`
 	MatchRate       float64 `db:"-" json:"match_rate"`
+}
+
+// BranchOption and AvailableItemOption are read-only compatibility response
+// types used by the Flutter transfer picker. IDs reference the shared branch,
+// good, and inventory rows; no sample IDs or derived balances are fabricated.
+type BranchOption struct {
+	ID         uuid.UUID `json:"id"`
+	BranchID   uuid.UUID `json:"branch_id"`
+	Name       string    `json:"name"`
+	BranchName string    `json:"branch_name"`
+	Type       string    `json:"type"`
+	Address    string    `json:"address"`
+	IsActive   bool      `json:"is_active"`
+}
+
+type AvailableItemOption struct {
+	StockItemID       uuid.UUID `json:"stock_item_id"`
+	StockItemIDCamel  uuid.UUID `json:"stockItemId"`
+	GoodID            uuid.UUID `json:"good_id"`
+	SKU               string    `json:"sku"`
+	Name              string    `json:"name"`
+	ItemName          string    `json:"item_name"`
+	Unit              string    `json:"unit"`
+	Quantity          float64   `json:"quantity"`
+	AvailableQuantity float64   `json:"available_quantity"`
 }
 
 type ListFilter struct {

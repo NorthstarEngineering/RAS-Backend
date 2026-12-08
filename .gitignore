@@ -9,6 +9,8 @@
 # Go outputs
 **/bin/
 **/coverage.out
+services/**/api.exe
+services/**/cmd.exe
 
 # Terraform state, plans, providers, and local vars
 **/.terraform/

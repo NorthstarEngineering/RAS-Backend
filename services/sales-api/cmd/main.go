@@ -1,4 +1,4 @@
- // @title           Sales API
+// @title           Sales API
 // @version         1.0
 // @description     Sales, Shifts, and Discounts API for Restaurant Branch Management.
 // @host            localhost:9006
@@ -14,6 +14,7 @@ import (
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 
+	"github.com/NorthstarEngineering/RAS-Backend/services/sales-api/internal/authn"
 	"github.com/NorthstarEngineering/RAS-Backend/services/sales-api/internal/sales"
 	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
@@ -36,6 +37,10 @@ func main() {
 	}
 	defer db.Close()
 	log.Println("✅ Connected to PostgreSQL")
+	jwtSecret := []byte(os.Getenv("JWT_SECRET"))
+	if len(jwtSecret) < 32 {
+		log.Fatal("JWT_SECRET must be set and at least 32 bytes long")
+	}
 
 	// 2. Setup
 	repo := sales.NewRepository(db)
@@ -58,6 +63,7 @@ func main() {
 
 	// 6. API Routes
 	api := router.Group("/api/v1")
+	api.Use(authn.Middleware(jwtSecret))
 	handler.RegisterRoutes(api)
 
 	// 7. تشغيل السيرفر

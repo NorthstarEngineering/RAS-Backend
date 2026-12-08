@@ -1,20 +1,18 @@
 name: Deploy AWS development stack
 
 on:
-  workflow_run:
-    workflows: ["Docker stack validation"]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ras-development-deploy
+  cancel-in-progress: false
+
 jobs:
   publish-and-deploy:
-    if: >-
-      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'))
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: development-publish
     permissions:
@@ -33,7 +31,34 @@ jobs:
           test -n "$API_GATEWAY_BASE_URL" || { echo "Set API_GATEWAY_BASE_URL in the development-publish environment." >&2; exit 1; }
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
+      - name: Test and build all backend modules
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: services/auth-api/go.mod
+          cache: false
+      - name: Verify all ten Go APIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          modules=(
+            services/auth-api
+            services/branch-api
+            services/attendance-api
+            services/central-kitchen-supply
+            services/menu-api
+            services/sales-api
+            services/cost-api
+            services/transfer-api
+            services/reports-api
+            services/inventory-api
+          )
+          for module in "${modules[@]}"; do
+            echo "==> $module: tests"
+            (cd "$module" && go test -count=1 ./...)
+            echo "==> $module: build"
+            (cd "$module" && go build ./...)
+          done
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
@@ -77,7 +102,7 @@ jobs:
       - name: Run migrations and deploy all ten APIs over SSM
         env:
           INSTANCE_ID: ${{ steps.host.outputs.instance_id }}
-          IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
+          IMAGE_TAG: ${{ github.sha }}
           AWS_REGION: ${{ vars.AWS_REGION }}
         run: |
           set -euo pipefail
@@ -97,7 +122,7 @@ jobs:
           echo "All ten API services deployed and healthy at $IMAGE_TAG."
       - name: Verify public gateway and every service route
         env:
-          IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
+          IMAGE_TAG: ${{ github.sha }}
           API_GATEWAY_BASE_URL: ${{ vars.API_GATEWAY_BASE_URL }}
           AWS_REGION: ${{ vars.AWS_REGION }}
         run: |
@@ -131,6 +156,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: aws-endpoint-smoke-${{ github.event.workflow_run.head_sha || github.sha }}
+          name: aws-endpoint-smoke-${{ github.sha }}
           path: test-results/aws-endpoint-smoke.md
           if-no-files-found: ignore

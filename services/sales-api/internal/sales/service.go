@@ -336,3 +336,44 @@ func (s *Service) GetShiftSummary(ctx context.Context, shiftID string) (*ShiftSu
 		Items:          items,
 	}, nil
 }
+
+func (s *Service) ListShifts(ctx context.Context, filter HistoryFilter) (*PaginatedShiftsResponse, error) {
+	items, total, err := s.repo.ListShifts(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	response := &PaginatedShiftsResponse{Items: make([]ShiftResponse, 0, len(items)), Total: total, Page: filter.Page, PageSize: filter.PageSize}
+	for i := range items {
+		response.Items = append(response.Items, items[i].ToResponse())
+	}
+	return response, nil
+}
+
+func (s *Service) ListSales(ctx context.Context, filter HistoryFilter) (*PaginatedSalesResponse, error) {
+	sales, itemMap, total, err := s.repo.ListSales(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	response := &PaginatedSalesResponse{Items: make([]SaleResponse, 0, len(sales)), Total: total, Page: filter.Page, PageSize: filter.PageSize}
+	for i := range sales {
+		items := itemMap[sales[i].ID]
+		itemPointers := make([]*SaleItem, 0, len(items))
+		for j := range items {
+			itemPointers = append(itemPointers, &items[j])
+		}
+		response.Items = append(response.Items, sales[i].ToResponse(itemPointers))
+	}
+	return response, nil
+}
+
+func (s *Service) ListDiscounts(ctx context.Context, filter HistoryFilter) (*PaginatedDiscountsResponse, error) {
+	items, total, err := s.repo.ListDiscounts(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	response := &PaginatedDiscountsResponse{Items: make([]DiscountResponse, 0, len(items)), Total: total, Page: filter.Page, PageSize: filter.PageSize}
+	for i := range items {
+		response.Items = append(response.Items, items[i].ToResponse())
+	}
+	return response, nil
+}

@@ -4,8 +4,11 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 // ============================================================
@@ -34,10 +37,111 @@ func NewHandler(svc *Service) *Handler {
 func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 	att := r.Group("/attendance")
 	{
+		att.GET("/history", h.listHistory)
 		att.POST("/check-in", h.checkIn)
 		att.POST("/check-out", h.checkOut)
 		att.PATCH("/deductions/:id", h.adjustDeduction)
 	}
+}
+
+// AttendanceHistory godoc
+// @Summary List attendance history
+// @Description Returns attendance records and any associated deduction. Branch managers are restricted to their JWT branch.
+// @Tags attendance
+// @Produce json
+// @Param branch_id query string false "Branch UUID (CEO only; branch managers are scoped)"
+// @Param employee_id query string false "Employee UUID"
+// @Param from_date query string false "Inclusive work date, YYYY-MM-DD"
+// @Param to_date query string false "Inclusive work date, YYYY-MM-DD"
+// @Param status query string false "open or closed"
+// @Param page query int false "One-based page (default 1)"
+// @Param page_size query int false "Page size 1-100 (default 25)"
+// @Success 200 {object} AttendanceHistoryResponse
+// @Failure 400 {object} ErrorResponse
+// @Failure 403 {object} ErrorResponse
+// @Router /attendance/history [get]
+func (h *Handler) listHistory(c *gin.Context) {
+	page, err := queryInteger(c, "page", 1)
+	if err != nil || page < 1 {
+		writeError(c, http.StatusBadRequest, "invalid_query", "page must be a positive integer")
+		return
+	}
+	pageSize, err := queryInteger(c, "page_size", 25)
+	if err != nil || pageSize < 1 || pageSize > 100 {
+		writeError(c, http.StatusBadRequest, "invalid_query", "page_size must be between 1 and 100")
+		return
+	}
+	branchID, employeeID := c.Query("branch_id"), c.Query("employee_id")
+	for name, id := range map[string]string{"branch_id": branchID, "employee_id": employeeID} {
+		if id != "" {
+			if _, err := uuid.Parse(id); err != nil {
+				writeError(c, http.StatusBadRequest, "invalid_query", name+" must be a UUID")
+				return
+			}
+		}
+	}
+	role := c.GetString(CtxUserRole)
+	if role != "CEO" && role != "BRANCH_MANAGER" {
+		writeError(c, http.StatusForbidden, "forbidden", "attendance history is not permitted for this role")
+		return
+	}
+	if role == "BRANCH_MANAGER" {
+		if _, err := uuid.Parse(c.GetString(CtxBranchID)); err != nil {
+			writeError(c, http.StatusForbidden, "forbidden", "branch manager must have a valid assigned branch")
+			return
+		}
+		if branchID != "" && branchID != c.GetString(CtxBranchID) {
+			writeError(c, http.StatusForbidden, "forbidden", "branch managers may only access their assigned branch")
+			return
+		}
+	}
+	fromDate, err := parseHistoryDate(c.Query("from_date"))
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_query", "from_date must use YYYY-MM-DD")
+		return
+	}
+	toDate, err := parseHistoryDate(c.Query("to_date"))
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_query", "to_date must use YYYY-MM-DD")
+		return
+	}
+	if fromDate != nil && toDate != nil && fromDate.After(*toDate) {
+		writeError(c, http.StatusBadRequest, "invalid_query", "from_date must not be after to_date")
+		return
+	}
+	status := c.Query("status")
+	if status != "" && status != string(StatusOpen) && status != string(StatusClosed) {
+		writeError(c, http.StatusBadRequest, "invalid_query", "status must be open or closed")
+		return
+	}
+	result, err := h.svc.ListAttendanceHistory(c.Request.Context(), AttendanceHistoryInput{
+		Filter:    AttendanceHistoryFilter{BranchID: branchID, EmployeeID: employeeID, FromDate: fromDate, ToDate: toDate, Status: status, Page: page, PageSize: pageSize},
+		ActorRole: role, ActorBranchID: c.GetString(CtxBranchID),
+	})
+	if err != nil {
+		writeDomainError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+func queryInteger(c *gin.Context, name string, fallback int) (int, error) {
+	value := c.Query(name)
+	if value == "" {
+		return fallback, nil
+	}
+	return strconv.Atoi(value)
+}
+
+func parseHistoryDate(value string) (*time.Time, error) {
+	if value == "" {
+		return nil, nil
+	}
+	parsed, err := time.Parse("2006-01-02", value)
+	if err != nil {
+		return nil, err
+	}
+	return &parsed, nil
 }
 
 // ============================================================
@@ -215,6 +319,9 @@ func writeDomainError(c *gin.Context, err error) {
 	case errors.Is(err, ErrUnauthorizedBranch),
 		errors.Is(err, ErrForbiddenAction):
 		writeError(c, http.StatusForbidden, "forbidden", err.Error())
+
+	case errors.Is(err, ErrInvalidAttendanceHistoryFilter):
+		writeError(c, http.StatusBadRequest, "invalid_query", err.Error())
 
 	case errors.Is(err, ErrEmployeeInactive),
 		errors.Is(err, ErrCentralKitchenNotAllowed),

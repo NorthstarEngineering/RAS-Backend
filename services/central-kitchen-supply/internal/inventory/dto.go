@@ -1,6 +1,9 @@
 package inventory
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // ============================================================
 // Request DTOs
@@ -149,6 +152,91 @@ func (r *SupplyRequest) ToResponse() SupplyRequestResponse {
 		ID: r.ID, BranchID: r.BranchID, Status: r.Status, CreatedBy: r.CreatedBy,
 		Notes: r.Notes, Priority: r.Priority, Items: items,
 		CreatedAt: r.CreatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+// FlutterSupplyRequestResponse preserves the field names consumed by the Flutter
+// Supply screens while the canonical /supply/requests contract remains stable.
+type FlutterSupplyRequestResponse struct {
+	ID                    string                             `json:"id"`
+	OrderNumber           string                             `json:"order_number"`
+	Branch                string                             `json:"branch"`
+	BranchName            string                             `json:"branch_name"`
+	SourceKitchenID       string                             `json:"source_kitchen_id"`
+	SourceKitchenName     string                             `json:"source_kitchen_name"`
+	DestinationBranchID   string                             `json:"destination_branch_id"`
+	Status                string                             `json:"status"`
+	Summary               string                             `json:"summary"`
+	Time                  string                             `json:"time"`
+	TotalCost             float64                            `json:"total_cost"`
+	RequestedDeliveryDate string                             `json:"requested_delivery_date"`
+	Items                 []FlutterSupplyRequestItemResponse `json:"items"`
+}
+
+type FlutterSupplyRequestItemResponse struct {
+	ID                  string   `json:"id"`
+	StockItemID         string   `json:"stock_item_id"`
+	StockItemIDCamel    string   `json:"stockItemId"`
+	Name                string   `json:"name"`
+	RequestedQuantity   float64  `json:"requested_quantity"`
+	RequestedQuantityCC float64  `json:"requestedQuantity"`
+	DispatchedQuantity  *float64 `json:"dispatched_quantity,omitempty"`
+	ReceivedQuantity    *float64 `json:"received_quantity,omitempty"`
+	Unit                string   `json:"unit"`
+	UnitCost            float64  `json:"unit_cost"`
+}
+
+func (r *SupplyRequest) ToFlutterResponse() FlutterSupplyRequestResponse {
+	items := make([]FlutterSupplyRequestItemResponse, 0, len(r.Items))
+	var totalCost float64
+	var summaryParts []string
+	for _, item := range r.Items {
+		items = append(items, FlutterSupplyRequestItemResponse{
+			ID: item.ID, StockItemID: item.GoodID, StockItemIDCamel: item.GoodID,
+			Name: item.GoodName, RequestedQuantity: item.RequestedQty,
+			RequestedQuantityCC: item.RequestedQty, DispatchedQuantity: item.ApprovedQty,
+			ReceivedQuantity: item.ReceivedQty, Unit: item.Unit, UnitCost: item.UnitCost,
+		})
+		quantity := item.RequestedQty
+		if item.ApprovedQty != nil {
+			quantity = *item.ApprovedQty
+		}
+		totalCost += quantity * item.UnitCost
+		if item.GoodName != "" {
+			summaryParts = append(summaryParts, item.GoodName)
+		}
+	}
+
+	status := r.Status
+	switch r.Status {
+	case "PENDING":
+		status = "pending"
+	case "APPROVED":
+		status = "preparing"
+	case "SHIPPED":
+		status = "shipped"
+	case "FULFILLED":
+		status = "received"
+	case "REJECTED":
+		status = "rejected"
+	}
+
+	branch := r.BranchName
+	if branch == "" {
+		branch = r.BranchID
+	}
+	summary := strings.Join(summaryParts, " • ")
+	if summary == "" {
+		summary = "Supply request"
+	}
+	return FlutterSupplyRequestResponse{
+		ID: r.ID, OrderNumber: r.ID, Branch: branch, BranchName: branch,
+		// The current schema has no kitchen entity/foreign key, so do not emit a
+		// fabricated source identifier. The display name reflects the existing
+		// service boundary only.
+		SourceKitchenName: "Central Kitchen", DestinationBranchID: r.BranchID,
+		Status: status, Summary: summary, Time: r.CreatedAt.UTC().Format(time.RFC3339),
+		TotalCost: totalCost, Items: items,
 	}
 }
 

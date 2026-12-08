@@ -14,10 +14,15 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
 
-"ras/transfer-api/internal/transfer"
+	"ras/transfer-api/internal/authn"
+	"ras/transfer-api/internal/transfer"
 )
 
 func main() {
+	jwtSecret := []byte(os.Getenv("JWT_SECRET"))
+	if len(jwtSecret) < 32 {
+		log.Fatal("JWT_SECRET must be set and at least 32 bytes long")
+	}
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		log.Fatal("DATABASE_URL is required")
@@ -41,6 +46,7 @@ func main() {
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 
 	v1 := r.Group("/api/v1")
+	v1.Use(authn.Middleware(jwtSecret))
 	transfer.NewHandler(transfer.NewService(db, transfer.NewRepository(db))).Register(v1)
 
 	srv := &http.Server{

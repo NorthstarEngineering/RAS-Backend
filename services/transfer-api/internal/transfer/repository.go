@@ -292,3 +292,44 @@ func (r *Repository) Stats(ctx context.Context, q sqlx.ExtContext, f ListFilter)
 	}
 	return &st, nil
 }
+
+// History returns only terminal transfer records for the Flutter archive view.
+func (r *Repository) History(ctx context.Context, q sqlx.ExtContext, f ListFilter) ([]TransferView, error) {
+	where, args := buildWhere(f)
+	if where == "" {
+		where = " WHERE t.status IN ('RECEIVED', 'REJECTED')"
+	} else {
+		where += " AND t.status IN ('RECEIVED', 'REJECTED')"
+	}
+	query := `SELECT ` + viewCols + fromClause + where +
+		fmt.Sprintf(` ORDER BY t.requested_at DESC, t.id DESC LIMIT %d OFFSET %d`, f.Limit, (f.Page-1)*f.Limit)
+	items := []TransferView{}
+	err := sqlx.SelectContext(ctx, q, &items, query, args...)
+	return items, err
+}
+
+func (r *Repository) ActiveBranches(ctx context.Context, q sqlx.ExtContext, only *uuid.UUID) ([]BranchOption, error) {
+	query := `SELECT id, id AS branch_id, name, name AS branch_name, type, COALESCE(address, '') AS address, is_active
+		FROM branches WHERE is_active`
+	var args []any
+	if only != nil {
+		query += ` AND id = $1`
+		args = append(args, *only)
+	}
+	query += ` ORDER BY name, id`
+	items := []BranchOption{}
+	err := sqlx.SelectContext(ctx, q, &items, query, args...)
+	return items, err
+}
+
+func (r *Repository) AvailableItems(ctx context.Context, q sqlx.ExtContext, branchID uuid.UUID) ([]AvailableItemOption, error) {
+	query := `SELECT i.id AS stock_item_id, i.id AS stock_item_id_camel,
+		g.id AS good_id, g.sku, g.name, g.name AS item_name, g.unit,
+		i.quantity, i.quantity AS available_quantity
+		FROM inventories i JOIN goods g ON g.id = i.good_id
+		WHERE i.branch_id = $1 AND i.quantity > 0 AND g.is_active
+		ORDER BY g.name, g.sku`
+	items := []AvailableItemOption{}
+	err := sqlx.SelectContext(ctx, q, &items, query, branchID)
+	return items, err
+}

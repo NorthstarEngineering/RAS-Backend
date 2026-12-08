@@ -175,9 +175,10 @@ func (r *postgresRepo) CreateSupplyRequest(ctx context.Context, tx *sqlx.Tx, req
 
 func (r *postgresRepo) GetSupplyRequestByID(ctx context.Context, id string) (*SupplyRequest, error) {
 	const q = `
-		SELECT id, branch_id, status, created_by, notes, priority, created_at, updated_at
-		FROM supply_requests
-		WHERE id = $1
+		SELECT sr.id, sr.branch_id, b.name AS branch_name, sr.status, sr.created_by, sr.notes, sr.priority, sr.created_at, sr.updated_at
+		FROM supply_requests sr
+		JOIN branches b ON b.id = sr.branch_id
+		WHERE sr.id = $1
 	`
 	var req SupplyRequest
 	err := r.db.GetContext(ctx, &req, q, id)
@@ -200,13 +201,21 @@ func (r *postgresRepo) GetSupplyRequestByID(ctx context.Context, id string) (*Su
 
 func (r *postgresRepo) ListSupplyRequests(ctx context.Context) ([]*SupplyRequest, error) {
 	const q = `
-		SELECT id, branch_id, status, created_by, notes, priority, created_at, updated_at
-		FROM supply_requests
-		ORDER BY created_at DESC
+		SELECT sr.id, sr.branch_id, b.name AS branch_name, sr.status, sr.created_by, sr.notes, sr.priority, sr.created_at, sr.updated_at
+		FROM supply_requests sr
+		JOIN branches b ON b.id = sr.branch_id
+		ORDER BY sr.created_at DESC
 	`
 	var reqs []*SupplyRequest
 	if err := r.db.SelectContext(ctx, &reqs, q); err != nil {
 		return nil, err
+	}
+	for _, req := range reqs {
+		items, err := r.ListSupplyRequestItems(ctx, req.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list items for supply request %s: %w", req.ID, err)
+		}
+		req.Items = items
 	}
 	return reqs, nil
 }
@@ -234,9 +243,11 @@ func (r *postgresRepo) UpdateSupplyRequestItem(ctx context.Context, tx *sqlx.Tx,
 
 func (r *postgresRepo) ListSupplyRequestItems(ctx context.Context, requestID string) ([]*SupplyRequestItem, error) {
 	const q = `
-		SELECT id, request_id, good_id, requested_qty, approved_qty, received_qty, created_at
-		FROM supply_request_items
-		WHERE request_id = $1
+		SELECT sri.id, sri.request_id, sri.good_id, sri.requested_qty, sri.approved_qty, sri.received_qty, sri.created_at,
+		       g.name AS good_name, g.unit, g.unit_cost
+		FROM supply_request_items sri
+		JOIN goods g ON g.id = sri.good_id
+		WHERE sri.request_id = $1
 	`
 	var items []*SupplyRequestItem
 	err := r.db.SelectContext(ctx, &items, q, requestID)

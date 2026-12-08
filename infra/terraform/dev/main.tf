@@ -2,7 +2,13 @@ provider "aws" {
   region  = var.aws_region
   profile = var.aws_profile == "" ? null : var.aws_profile
   default_tags {
-    tags = { Project = "RAS-backend", Environment = "development", ManagedBy = "Terraform" }
+    tags = {
+      Project           = "RAS-backend"
+      DeploymentSession = "ras-dev"
+      Owner             = "RAS-project-owner"
+      Environment       = "development"
+      ManagedBy         = "Terraform"
+    }
   }
 }
 
@@ -70,7 +76,7 @@ resource "aws_ssm_parameter" "application_secrets" {
 module "application" {
   source                                  = "../modules/application"
   name                                    = "ras-backend"
-  iam_name_suffix                        = local.iam_name_suffix
+  iam_name_suffix                         = local.iam_name_suffix
   ami_id                                  = data.aws_ami.ubuntu.id
   instance_type                           = var.application_instance_type
   public_subnet_id                        = try(module.network.public_subnet_ids[0], null)

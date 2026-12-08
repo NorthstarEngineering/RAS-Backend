@@ -4,8 +4,10 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 // ============================================================
@@ -33,17 +35,152 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 	sales := r.Group("/sales")
 	{
 		// Shifts
+		sales.GET("/shifts", h.listShifts)
 		sales.POST("/shifts/open", h.openShift)
 		sales.PATCH("/shifts/:id/close", h.closeShift)
 		sales.GET("/shifts/:id/summary", h.getShiftSummary)
 		// Sales
+		sales.GET("", h.listSales)
 		sales.POST("/", h.recordSale)
 
 		// Discounts
+		sales.GET("/discounts", h.listDiscounts)
 		sales.POST("/discounts", h.createDiscount)
 		sales.PATCH("/discounts/:id/cancel", h.cancelDiscount)
 
 	}
+}
+
+func (h *Handler) parseHistoryFilter(c *gin.Context, withStatus bool) (HistoryFilter, bool) {
+	role := c.GetString(CtxUserRole)
+	if role != "CEO" && role != "BRANCH_MANAGER" {
+		writeError(c, http.StatusForbidden, "forbidden", "sales history is not permitted for this role")
+		return HistoryFilter{}, false
+	}
+	page, err := queryInt(c, "page", 1)
+	if err != nil || page < 1 {
+		writeError(c, http.StatusBadRequest, "invalid_query", "page must be a positive integer")
+		return HistoryFilter{}, false
+	}
+	pageSize, err := queryInt(c, "page_size", 25)
+	if err != nil || pageSize < 1 || pageSize > 100 {
+		writeError(c, http.StatusBadRequest, "invalid_query", "page_size must be between 1 and 100")
+		return HistoryFilter{}, false
+	}
+	branchID := c.Query("branch_id")
+	if role == "BRANCH_MANAGER" {
+		ownBranch := c.GetString(CtxBranchID)
+		if _, err := uuid.Parse(ownBranch); err != nil {
+			writeError(c, http.StatusForbidden, "forbidden", "branch manager must have a valid assigned branch")
+			return HistoryFilter{}, false
+		}
+		if branchID != "" && branchID != ownBranch {
+			writeError(c, http.StatusForbidden, "forbidden", "branch managers may only access their assigned branch")
+			return HistoryFilter{}, false
+		}
+		branchID = ownBranch
+	}
+	if branchID != "" {
+		if _, err := uuid.Parse(branchID); err != nil {
+			writeError(c, http.StatusBadRequest, "invalid_query", "branch_id must be a UUID")
+			return HistoryFilter{}, false
+		}
+	}
+	shiftID := c.Query("shift_id")
+	if shiftID != "" {
+		if _, err := uuid.Parse(shiftID); err != nil {
+			writeError(c, http.StatusBadRequest, "invalid_query", "shift_id must be a UUID")
+			return HistoryFilter{}, false
+		}
+	}
+	status := ""
+	if withStatus {
+		status = c.Query("status")
+	}
+	return HistoryFilter{Page: page, PageSize: pageSize, BranchID: branchID, ShiftID: shiftID, Status: status}, true
+}
+
+func queryInt(c *gin.Context, name string, defaultValue int) (int, error) {
+	value := c.Query(name)
+	if value == "" {
+		return defaultValue, nil
+	}
+	return strconv.Atoi(value)
+}
+
+// @Summary      List shifts
+// @Tags         Shifts
+// @Produce      json
+// @Param        branch_id query string false "Branch UUID (CEO only; branch managers are scoped)"
+// @Param        status query string false "OPEN, REVIEW, or CLOSED"
+// @Param        page query int false "One-based page (default 1)"
+// @Param        page_size query int false "Page size 1-100 (default 25)"
+// @Success      200 {object} PaginatedShiftsResponse
+// @Router       /sales/shifts [get]
+func (h *Handler) listShifts(c *gin.Context) {
+	filter, ok := h.parseHistoryFilter(c, true)
+	if !ok {
+		return
+	}
+	if filter.Status != "" && filter.Status != "OPEN" && filter.Status != "REVIEW" && filter.Status != "CLOSED" {
+		writeError(c, http.StatusBadRequest, "invalid_query", "shift status must be OPEN, REVIEW, or CLOSED")
+		return
+	}
+	response, err := h.svc.ListShifts(c.Request.Context(), filter)
+	if err != nil {
+		writeDomainError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, response)
+}
+
+// @Summary      List sales history
+// @Tags         Sales
+// @Produce      json
+// @Param        branch_id query string false "Branch UUID (CEO only; branch managers are scoped)"
+// @Param        shift_id query string false "Shift UUID"
+// @Param        page query int false "One-based page (default 1)"
+// @Param        page_size query int false "Page size 1-100 (default 25)"
+// @Success      200 {object} PaginatedSalesResponse
+// @Router       /sales [get]
+func (h *Handler) listSales(c *gin.Context) {
+	filter, ok := h.parseHistoryFilter(c, false)
+	if !ok {
+		return
+	}
+	response, err := h.svc.ListSales(c.Request.Context(), filter)
+	if err != nil {
+		writeDomainError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, response)
+}
+
+// @Summary      List discount history
+// @Tags         Discounts
+// @Produce      json
+// @Param        branch_id query string false "Branch UUID (CEO only; branch managers are scoped)"
+// @Param        shift_id query string false "Shift UUID"
+// @Param        status query string false "ACTIVE or CANCELED"
+// @Param        page query int false "One-based page (default 1)"
+// @Param        page_size query int false "Page size 1-100 (default 25)"
+// @Success      200 {object} PaginatedDiscountsResponse
+// @Router       /sales/discounts [get]
+func (h *Handler) listDiscounts(c *gin.Context) {
+	filter, ok := h.parseHistoryFilter(c, true)
+	if !ok {
+		return
+	}
+	if filter.Status != "" && filter.Status != "ACTIVE" && filter.Status != "CANCELED" {
+		writeError(c, http.StatusBadRequest, "invalid_query", "discount status must be ACTIVE or CANCELED")
+		return
+	}
+	response, err := h.svc.ListDiscounts(c.Request.Context(), filter)
+	if err != nil {
+		writeDomainError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 // ============================================================

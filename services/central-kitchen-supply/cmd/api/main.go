@@ -11,6 +11,7 @@ import (
 	"os"
 
 	_ "github.com/NorthstarEngineering/RAS-Backend/services/inventory-api/docs" // ← ضفنا ده عشان Swagger
+	"github.com/NorthstarEngineering/RAS-Backend/services/inventory-api/internal/authn"
 	"github.com/NorthstarEngineering/RAS-Backend/services/inventory-api/internal/inventory"
 
 	"github.com/gin-gonic/gin"
@@ -25,6 +26,10 @@ const (
 )
 
 func main() {
+	jwtSecret := []byte(os.Getenv("JWT_SECRET"))
+	if len(jwtSecret) < 32 {
+		log.Fatal("JWT_SECRET must be set and at least 32 characters long")
+	}
 	// ============================================================
 	// 1. الاتصال بقاعدة البيانات
 	// ============================================================
@@ -69,6 +74,7 @@ func main() {
 
 	// API v1
 	api := router.Group("/api/v1")
+	api.Use(authn.Middleware(jwtSecret))
 	invHandler.RegisterRoutes(api)
 
 	// ============================================================

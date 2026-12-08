@@ -16,6 +16,7 @@ import (
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 
+	"github.com/NorthstarEngineering/RAS-Backend/services/reports-api/internal/authn"
 	"github.com/NorthstarEngineering/RAS-Backend/services/reports-api/internal/reports"
 	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
@@ -30,6 +31,10 @@ func getEnv(key, fallback string) string {
 }
 
 func main() {
+	jwtSecret := []byte(os.Getenv("JWT_SECRET"))
+	if len(jwtSecret) < 32 {
+		log.Fatal("JWT_SECRET must be set and at least 32 bytes long")
+	}
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
 		dbHost := getEnv("DB_HOST", "localhost")
@@ -62,19 +67,6 @@ func main() {
 	router := gin.New()
 	router.Use(gin.Logger(), gin.Recovery())
 
-	// Middleware مؤقت لقراءة الـ Role والـ BranchID من الـ Header
-	router.Use(func(c *gin.Context) {
-		userRole := c.GetHeader("X-User-Role")
-		branchID := c.GetHeader("X-Branch-ID")
-		if userRole != "" {
-			c.Set("user_role", userRole)
-		}
-		if branchID != "" {
-			c.Set("branch_id", branchID)
-		}
-		c.Next()
-	})
-
 	router.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok", "service": "reports-api"})
 	})
@@ -82,6 +74,7 @@ func main() {
 	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
 
 	api := router.Group("/api/v1")
+	api.Use(authn.Middleware(jwtSecret))
 	handler.RegisterRoutes(api)
 
 	port := getEnv("PORT", "9009")

@@ -335,6 +335,42 @@ func (s *Service) List(ctx context.Context, id Identity, f ListFilter) ([]Transf
 	return s.repo.List(ctx, s.db, f)
 }
 
+func (s *Service) History(ctx context.Context, id Identity, f ListFilter) ([]TransferView, error) {
+	applyScope(id, &f)
+	return s.repo.History(ctx, s.db, f)
+}
+
+func (s *Service) Branches(ctx context.Context, id Identity) ([]BranchOption, error) {
+	if id.Role == RoleCEO {
+		return s.repo.ActiveBranches(ctx, s.db, nil)
+	}
+	if id.Role != RoleBranchManager || id.BranchID == uuid.Nil {
+		return nil, ErrForbidden
+	}
+	branchID := id.BranchID
+	return s.repo.ActiveBranches(ctx, s.db, &branchID)
+}
+
+func (s *Service) AvailableItems(ctx context.Context, id Identity, branchID uuid.UUID) ([]AvailableItemOption, error) {
+	if branchID == uuid.Nil {
+		return nil, ErrInvalidRequest
+	}
+	if id.Role == RoleBranchManager && id.BranchID != branchID {
+		return nil, ErrForbidden
+	}
+	if id.Role != RoleCEO && id.Role != RoleBranchManager {
+		return nil, ErrForbidden
+	}
+	active, err := s.repo.BranchActive(ctx, s.db, branchID)
+	if err != nil {
+		return nil, err
+	}
+	if !active {
+		return nil, ErrBranchNotFound
+	}
+	return s.repo.AvailableItems(ctx, s.db, branchID)
+}
+
 func (s *Service) Stats(ctx context.Context, id Identity, f ListFilter) (*Stats, error) {
 	applyScope(id, &f)
 	st, err := s.repo.Stats(ctx, s.db, f)
