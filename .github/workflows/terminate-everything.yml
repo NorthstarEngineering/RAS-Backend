@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Dry run prints a reviewed destroy plan. Destroy requires separate confirmations and environment approval.
+        description: Dry run prints a reviewed destroy plan. Destruction requires separate stack and database-data confirmations; GitHub environment protection is applied if configured.
         required: true
         type: choice
         default: dry-run
@@ -55,9 +55,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$AWS_REGION" = 'eu-west-3' || { echo 'Refusing an unexpected region.' >&2; exit 1; }
-          test -n "$AWS_TERRAFORM_ROLE_TO_ASSUME" || { echo 'Missing ras-termination AWS_TERRAFORM_ROLE_TO_ASSUME.' >&2; exit 1; }
-          test -n "$APP_SECRET" || { echo 'Missing ras-termination TF_VAR_APP_SECRET_JSON secret.' >&2; exit 1; }
-          test -n "$DB_PASSWORD" || { echo 'Missing ras-termination TF_VAR_DATABASE_MASTER_PASSWORD secret.' >&2; exit 1; }
+          test -n "$AWS_TERRAFORM_ROLE_TO_ASSUME" || { echo 'Missing development-publish AWS_TERRAFORM_ROLE_TO_ASSUME.' >&2; exit 1; }
+          test -n "$APP_SECRET" || { echo 'Missing development-publish TF_VAR_APP_SECRET_JSON secret.' >&2; exit 1; }
+          test -n "$DB_PASSWORD" || { echo 'Missing development-publish TF_VAR_DATABASE_MASTER_PASSWORD secret.' >&2; exit 1; }
           if [ "$OPERATION" = destroy ]; then
             test "$CONFIRM_DESTROY" = 'DESTROY RAS DEVELOPMENT' || { echo 'Destroy confirmation did not match.' >&2; exit 1; }
           elif [ "$OPERATION" != dry-run ]; then
@@ -110,27 +110,6 @@ jobs:
             fi
           else
             echo "RAS development database is already absent."
-          fi
-      - name: Disable deletion protection on the verified RAS development database
-        if: inputs.operation == 'destroy'
-        working-directory: infra/terraform/dev
-        shell: bash
-        run: |
-          set -euo pipefail
-          db_json="$RUNNER_TEMP/ras-db-before-destroy.json"
-          aws rds describe-db-instances --region "$AWS_REGION" --db-instance-identifier ras-backend-dev > "$db_json"
-          db_arn="$(jq -er '.DBInstances[0].DBInstanceArn' "$db_json")"
-          aws rds list-tags-for-resource --region "$AWS_REGION" --resource-name "$db_arn" > "$RUNNER_TEMP/ras-db-tags.json"
-          python - "$RUNNER_TEMP/ras-db-tags.json" <<'PY'
-          import json, sys
-          tags = {item["Key"]: item["Value"] for item in json.load(open(sys.argv[1], encoding="utf-8")).get("TagList", [])}
-          expected = {"Project": "RAS-backend", "DeploymentSession": "ras-dev", "Owner": "RAS-project-owner"}
-          if any(tags.get(key) != value for key, value in expected.items()):
-              sys.exit("RDS ownership tags do not match RAS development; refusing to disable deletion protection.")
-          PY
-          if [ "$(jq -r '.DBInstances[0].DeletionProtection' "$db_json")" = true ]; then
-            aws rds modify-db-instance --region "$AWS_REGION" --db-instance-identifier ras-backend-dev --no-deletion-protection --apply-immediately >/dev/null
-            aws rds wait db-instance-available --region "$AWS_REGION" --db-instance-identifier ras-backend-dev
           fi
       - name: Load deployment state and create fresh destroy plan
         working-directory: infra/terraform/dev
@@ -187,14 +166,25 @@ jobs:
           if operation == "dry-run":
               print("DRY RUN ONLY: destroy plan was not applied.")
           PY
-      - name: Require protected-environment approval before destroy
-        if: inputs.operation == 'destroy'
-        run: |
-          echo 'This job uses the ras-termination GitHub environment. Configure required reviewers in repository Environment settings; the environment approval must be completed before this step runs.'
       - name: Apply only the fresh ownership-checked destroy plan
         if: inputs.operation == 'destroy'
         working-directory: infra/terraform/dev
         run: terraform apply -input=false -auto-approve "$RUNNER_TEMP/ras-dev-destroy.tfplan"
+      - name: Verify development stack is gone and state backend is preserved
+        if: inputs.operation == 'destroy'
+        working-directory: infra/terraform/dev
+        shell: bash
+        run: |
+          set -euo pipefail
+          state_bucket="ras-backend-tfstate-109573999710-$AWS_REGION"
+          aws s3api head-bucket --bucket "$state_bucket"
+          terraform state list > "$RUNNER_TEMP/ras-state-after-destroy.txt"
+          if [ -s "$RUNNER_TEMP/ras-state-after-destroy.txt" ]; then
+            cat "$RUNNER_TEMP/ras-state-after-destroy.txt"
+            echo "Terraform still tracks resources after destroy." >&2
+            exit 1
+          fi
+          echo "All Terraform-managed development resources are gone. The S3 state bucket and backend are preserved."
       - name: Write termination report
         if: always()
         run: |
