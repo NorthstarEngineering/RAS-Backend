@@ -33,4 +33,4 @@ services:
     path: /health
   - name: inventory-api
     port: 9010
-    path: /health
+    path: /healthz
