@@ -292,7 +292,6 @@ resource "aws_iam_policy" "github_terraform_ec2_launch" {
         Condition = {
           StringEquals = {
             "aws:RequestedRegion" = var.aws_region
-            "ec2:InstanceType"    = "t3.micro"
           }
           StringLike = {
             "ec2:Vpc" = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:vpc/*"
