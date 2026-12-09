@@ -1,0 +1,142 @@
+name: Terraform development apply
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_apply:
+        description: Type APPLY RAS DEVELOPMENT to approve the reviewed Terraform changes.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: ras-development-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  apply-development:
+    name: Plan and apply existing RAS development resources
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirm_apply == 'APPLY RAS DEVELOPMENT' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: development-publish
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+      TF_VAR_app_secret_json: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
+      TF_VAR_database_master_password: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.0
+          terraform_wrapper: false
+
+      - name: Initialize local modules and provider lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra/terraform/dev init -backend=false -input=false
+          terraform -chdir=infra/terraform/dev providers lock -platform=linux_amd64
+          terraform -chdir=infra/terraform/dev init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=infra/terraform/dev validate -no-color
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Verify account, region, state bucket, and required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$AWS_REGION" = 'eu-west-3' || { echo "Unexpected region: $AWS_REGION" >&2; exit 1; }
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          test "$account_id" = '109573999710' || { echo "Unexpected AWS account: $account_id" >&2; exit 1; }
+          test -n "$TF_VAR_app_secret_json" || { echo "Missing TF_VAR_APP_SECRET_JSON." >&2; exit 1; }
+          test -n "$TF_VAR_database_master_password" || { echo "Missing TF_VAR_DATABASE_MASTER_PASSWORD." >&2; exit 1; }
+          aws s3api head-bucket --bucket "ras-backend-tfstate-109573999710-$AWS_REGION"
+
+      - name: Initialize remote development state
+        working-directory: infra/terraform/dev
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .terraform
+          terraform init -input=false -reconfigure -lockfile=readonly \
+            -backend-config="bucket=ras-backend-tfstate-109573999710-$AWS_REGION" \
+            -backend-config="key=ras-backend/dev/terraform.tfstate" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+          terraform validate -no-color
+
+      - name: Create fresh plan and enforce the reviewed resource allowlist
+        id: plan
+        working-directory: infra/terraform/dev
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform plan -input=false -no-color -lock-timeout=5m \
+            -out="$RUNNER_TEMP/ras-dev-apply.tfplan"
+          terraform show -json "$RUNNER_TEMP/ras-dev-apply.tfplan" > "$RUNNER_TEMP/ras-dev-apply.json"
+          python - "$RUNNER_TEMP/ras-dev-apply.json" <<'PY'
+          import json, sys
+          plan = json.load(open(sys.argv[1], encoding="utf-8"))
+          allowed = {
+              "aws_iam_role_policy.github_actions_ecr_publish": ["create"],
+              "aws_lambda_function.authorizer": ["update"],
+              "aws_lambda_function.request_proxy": ["update"],
+              "aws_lambda_permission.api_invoke_authorizer": ["create"],
+              "aws_lambda_permission.api_invoke_proxy": ["create"],
+              "module.application.aws_iam_role_policy.runtime": ["create"],
+              "module.application.aws_iam_role_policy_attachment.ssm": ["create"],
+              "module.database.aws_db_instance.this": ["update"],
+          }
+          changes = []
+          bad = []
+          for item in plan.get("resource_changes", []):
+              actions = item.get("change", {}).get("actions", [])
+              if actions == ["no-op"]:
+                  continue
+              address = item.get("address", "?")
+              action = "replace" if "delete" in actions and "create" in actions else ",".join(actions)
+              changes.append((address, action))
+              if address not in allowed or action not in allowed.get(address, []):
+                  bad.append((address, action))
+          print("Planned changes:")
+          for address, action in changes:
+              print(f"{action:10} {address}")
+          if bad:
+              for address, action in bad:
+                  print(f"REJECTED: {action} {address}", file=sys.stderr)
+              sys.exit("Plan differs from the explicitly reviewed resource/action allowlist. Nothing was applied.")
+          if set(address for address, _ in changes) != set(allowed):
+              missing = sorted(set(allowed) - set(address for address, _ in changes))
+              print("Notice: expected resources absent from this plan (already converged or no change): " + ", ".join(missing))
+          if any("aws_instance" in a or "aws_db_instance" in a and action != "update" for a, action in changes):
+              sys.exit("Refusing compute/database creation, deletion, or replacement.")
+          print("Safety gate passed: no resource deletion/replacement and no compute/database creation.")
+          PY
+
+      - name: Apply the exact reviewed plan
+        working-directory: infra/terraform/dev
+        run: terraform apply -input=false -no-color -lock-timeout=5m "$RUNNER_TEMP/ras-dev-apply.tfplan"
+
+      - name: Verify Terraform state and summarize outputs
+        working-directory: infra/terraform/dev
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform state list
+          terraform output -no-color
+          echo "Terraform development apply completed. No destroy command was run."
