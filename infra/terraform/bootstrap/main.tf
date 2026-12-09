@@ -308,18 +308,14 @@ resource "aws_iam_policy" "github_terraform_ec2_launch" {
             "aws:RequestedRegion"               = var.aws_region
             "ec2:ResourceTag/Project"           = "RAS-backend"
             "ec2:ResourceTag/DeploymentSession" = "ras-dev"
-            "ec2:InstanceType"                  = "t3.micro"
           }
         }
       },
       {
-        Sid    = "LaunchTaggedT3MicroInstanceAndVolume"
-        Effect = "Allow"
-        Action = "ec2:RunInstances"
-        Resource = [
-          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/*",
-          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:volume/*",
-        ]
+        Sid      = "LaunchTaggedT3MicroInstance"
+        Effect   = "Allow"
+        Action   = "ec2:RunInstances"
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/*"
         Condition = {
           StringEquals = {
             "aws:RequestedRegion"              = var.aws_region
@@ -327,6 +323,24 @@ resource "aws_iam_policy" "github_terraform_ec2_launch" {
             "aws:RequestTag/DeploymentSession" = "ras-dev"
             "aws:RequestTag/Owner"             = "RAS-project-owner"
             "ec2:InstanceType"                 = "t3.micro"
+          }
+        }
+      },
+      {
+        Sid      = "LaunchOnlyTaggedSmallRootVolume"
+        Effect   = "Allow"
+        Action   = "ec2:RunInstances"
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:volume/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"              = var.aws_region
+            "aws:RequestTag/Project"           = "RAS-backend"
+            "aws:RequestTag/DeploymentSession" = "ras-dev"
+            "aws:RequestTag/Owner"             = "RAS-project-owner"
+            "ec2:VolumeType"                   = "gp3"
+          }
+          NumericLessThanEquals = {
+            "ec2:VolumeSize" = "8"
           }
         }
       },
@@ -340,7 +354,6 @@ resource "aws_iam_policy" "github_terraform_ec2_launch" {
             "aws:RequestedRegion"               = var.aws_region
             "ec2:ResourceTag/Project"           = "RAS-backend"
             "ec2:ResourceTag/DeploymentSession" = "ras-dev"
-            "ec2:InstanceType"                  = "t3.micro"
           }
         }
       },
@@ -353,7 +366,6 @@ resource "aws_iam_policy" "github_terraform_ec2_launch" {
           StringEquals = {
             "aws:RequestedRegion" = var.aws_region
             "ec2:Owner"           = "099720109477"
-            "ec2:InstanceType"    = "t3.micro"
           }
         }
       },
