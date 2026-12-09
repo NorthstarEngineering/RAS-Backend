@@ -1,0 +1,49 @@
+name: Terraform fast preflight
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform-preflight.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ras-terraform-preflight
+  cancel-in-progress: true
+
+jobs:
+  terraform-preflight:
+    name: Format, initialize, and validate Terraform
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.0
+          terraform_wrapper: false
+
+      - name: Show Terraform version
+        run: terraform version
+
+      - name: Check formatting and show exact diff
+        run: terraform -chdir=infra/terraform fmt -diff -check -recursive
+
+      - name: Initialize bootstrap module without configuring remote state
+        run: terraform -chdir=infra/terraform/bootstrap init -backend=false -input=false -lockfile=readonly
+
+      - name: Validate bootstrap module
+        run: terraform -chdir=infra/terraform/bootstrap validate -no-color
+
+      - name: Initialize development module without configuring remote state
+        run: terraform -chdir=infra/terraform/dev init -backend=false -input=false -lockfile=readonly
+
+      - name: Validate development module
+        run: terraform -chdir=infra/terraform/dev validate -no-color
