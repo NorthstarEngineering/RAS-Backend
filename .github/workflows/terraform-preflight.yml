@@ -54,10 +54,13 @@ jobs:
       - name: Validate bootstrap module
         run: terraform -chdir=infra/terraform/bootstrap validate -no-color
 
+      - name: Initialize development module and install local modules
+        run: terraform -chdir=infra/terraform/dev init -backend=false -input=false
+
       - name: Recalculate development provider checksums for Linux runner
         run: terraform -chdir=infra/terraform/dev providers lock -platform=linux_amd64
 
-      - name: Initialize development module without configuring remote state
+      - name: Reinitialize development module with locked providers
         run: terraform -chdir=infra/terraform/dev init -backend=false -input=false -lockfile=readonly
 
       - name: Validate development module
@@ -86,6 +89,9 @@ jobs:
         with:
           terraform_version: 1.16.0
           terraform_wrapper: false
+
+      - name: Initialize development module and install local modules
+        run: terraform -chdir=infra/terraform/dev init -backend=false -input=false
 
       - name: Recalculate development provider checksums for Linux runner
         run: terraform -chdir=infra/terraform/dev providers lock -platform=linux_amd64
