@@ -42,7 +42,10 @@ resource "aws_iam_role" "github_terraform" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:NorthstarEngineering@341364035/RAS-Backend@1414575415:environment:${var.github_environment}"
+          "token.actions.githubusercontent.com:sub" = [
+            "repo:NorthstarEngineering@341364035/RAS-Backend@1414575415:environment:${var.github_environment}",
+            "repo:NorthstarEngineering@341364035/RAS-Backend@1414575415:environment:ras-termination",
+          ]
         }
       }
     }]
