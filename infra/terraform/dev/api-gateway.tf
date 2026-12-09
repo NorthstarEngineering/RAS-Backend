@@ -11,7 +11,7 @@ resource "aws_apigatewayv2_api" "public" {
       max_age        = 300
     }
   }
-  tags = { Environment = "development" }
+  tags = { Environment = "development", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 
 resource "aws_iam_role" "authorizer" {
@@ -53,7 +53,7 @@ resource "aws_lambda_function" "authorizer" {
   memory_size      = 128
   depends_on       = [aws_iam_role_policy.authorizer_runtime]
   environment { variables = { APP_SECRET_PARAMETER_NAME = aws_ssm_parameter.application_secrets.name } }
-  tags = { Environment = "development" }
+  tags = { Environment = "development", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 resource "aws_lambda_permission" "api_invoke_authorizer" {
   statement_id  = "AllowHttpApiInvoke"
@@ -145,7 +145,7 @@ resource "aws_apigatewayv2_stage" "dev" {
     throttling_rate_limit    = 5
     detailed_metrics_enabled = false
   }
-  tags = { Environment = "development" }
+  tags = { Environment = "development", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 
 output "api_gateway_base_url" { value = "${aws_apigatewayv2_api.public.api_endpoint}/dev" }

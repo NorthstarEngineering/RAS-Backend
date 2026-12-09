@@ -2,12 +2,12 @@ resource "aws_vpc" "this" {
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true
   enable_dns_hostnames = true
-  tags                 = { Name = "${var.name}-vpc", Environment = "development" }
+  tags                 = { Name = "${var.name}-vpc", Environment = "development", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 
 resource "aws_internet_gateway" "this" {
   vpc_id = aws_vpc.this.id
-  tags   = { Name = "${var.name}-igw", Environment = "development" }
+  tags   = { Name = "${var.name}-igw", Environment = "development", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 
 locals {
@@ -21,7 +21,7 @@ resource "aws_subnet" "public" {
   cidr_block              = each.value
   availability_zone       = var.availability_zones[tonumber(each.key)]
   map_public_ip_on_launch = true
-  tags                    = { Name = "${var.name}-public-${each.key}", Environment = "development", Tier = "public" }
+  tags                    = { Name = "${var.name}-public-${each.key}", Environment = "development", Tier = "public", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 
 resource "aws_subnet" "private" {
@@ -29,7 +29,7 @@ resource "aws_subnet" "private" {
   vpc_id            = aws_vpc.this.id
   cidr_block        = each.value
   availability_zone = var.availability_zones[tonumber(each.key)]
-  tags              = { Name = "${var.name}-private-${each.key}", Environment = "development", Tier = "private" }
+  tags              = { Name = "${var.name}-private-${each.key}", Environment = "development", Tier = "private", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 
 resource "aws_route_table" "public" {
@@ -38,7 +38,7 @@ resource "aws_route_table" "public" {
     cidr_block = "0.0.0.0/0"
     gateway_id = aws_internet_gateway.this.id
   }
-  tags = { Name = "${var.name}-public", Environment = "development" }
+  tags = { Name = "${var.name}-public", Environment = "development", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 resource "aws_route_table_association" "public" {
   for_each       = aws_subnet.public
@@ -56,7 +56,7 @@ resource "aws_security_group" "application" {
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
-  tags = { Name = "${var.name}-application", Environment = "development" }
+  tags = { Name = "${var.name}-application", Environment = "development", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 resource "aws_security_group" "api_proxy" {
   name        = "${var.name}-api-proxy"
@@ -69,7 +69,7 @@ resource "aws_security_group" "api_proxy" {
     security_groups = [aws_security_group.application.id]
     description     = "Proxy Lambda to application host API ports"
   }
-  tags = { Name = "${var.name}-api-proxy", Environment = "development" }
+  tags = { Name = "${var.name}-api-proxy", Environment = "development", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 
 resource "aws_vpc_security_group_ingress_rule" "application_from_proxy" {

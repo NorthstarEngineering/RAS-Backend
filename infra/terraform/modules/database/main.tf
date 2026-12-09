@@ -15,7 +15,7 @@ resource "aws_security_group" "database" {
 resource "aws_db_subnet_group" "this" {
   name       = "${var.name}-private-db"
   subnet_ids = var.private_subnet_ids
-  tags       = { Name = "${var.name}-private-db", Environment = "development" }
+  tags       = { Name = "${var.name}-private-db", Environment = "development", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 
 resource "aws_db_instance" "this" {
@@ -39,7 +39,7 @@ resource "aws_db_instance" "this" {
   skip_final_snapshot        = true
   auto_minor_version_upgrade = true
   apply_immediately          = false
-  tags                       = { Name = "${var.name}-dev", Environment = "development", DataClass = "development" }
+  tags                       = { Name = "${var.name}-dev", Environment = "development", DataClass = "development", Project = "RAS-backend", DeploymentSession = "ras-dev", Owner = "RAS-project-owner" }
 }
 
 resource "aws_ssm_parameter" "master_password" {
