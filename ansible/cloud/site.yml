@@ -27,7 +27,7 @@
     cloud_cost_gate_acknowledged: false
     kube_control_plane_endpoint: ""
     kube_pod_cidr: "10.244.0.0/16"
-    helm_version: "3.16.3"
+    helm_version: "3.16.4"
     helm_linux_amd64_sha256: ""
     cilium_chart_version: ""
     cilium_compatibility_verified: false
@@ -171,7 +171,7 @@
     cloud_cost_gate_acknowledged: false
     kube_control_plane_endpoint: ""
     kube_pod_cidr: "10.244.0.0/16"
-    helm_version: "3.16.3"
+    helm_version: "3.16.4"
     helm_linux_amd64_sha256: ""
     cilium_chart_version: ""
     cilium_compatibility_verified: false
@@ -320,7 +320,7 @@
     git_repository_revision: "main"
     argocd_repository_secret_name: "ras-gitops-repository"
     argocd_repository_secret_required: false
-    helm_version: "3.16.3"
+    helm_version: "3.16.4"
     helm_linux_amd64_sha256: ""
   tasks:
     - name: Require the Free Tier interlock and an installed cluster
@@ -516,7 +516,7 @@
   gather_facts: false
   vars:
     cloud_cost_gate_acknowledged: false
-    helm_version: "3.16.3"
+    helm_version: "3.16.4"
     helm_linux_amd64_sha256: ""
     argocd_cli_version: "v3.6.4"
     argocd_cli_linux_amd64_sha256: ""
