@@ -5,16 +5,17 @@ on:
   workflow_dispatch:
     inputs:
       run_mode:
-        description: Select tests, deployment, or the full pipeline
+        description: Select tests, deployment, or destructive reset and redeployment
         required: true
         type: choice
         options:
           - backend-tests-only
           - deploy-only
           - full-deploy
+          - reset-and-deploy
         default: full-deploy
       confirm_deployment:
-        description: Type DEPLOY RAS DEVELOPMENT to run Terraform apply after all safety checks pass
+        description: For normal deployment type DEPLOY RAS DEVELOPMENT; for reset type DESTROY AND REDEPLOY RAS DEVELOPMENT
         required: false
         type: string
 
@@ -29,7 +30,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Test backend and database stack
-    if: ${{ github.ref == 'refs/heads/main' && (inputs.run_mode == 'backend-tests-only' || inputs.run_mode == 'full-deploy') }}
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.run_mode == 'backend-tests-only' || inputs.run_mode == 'full-deploy' || inputs.run_mode == 'reset-and-deploy') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -117,7 +118,7 @@ jobs:
   provision-publish-deploy:
     name: Provision, publish, migrate, and deploy
     needs: build-and-test
-    if: ${{ always() && github.ref == 'refs/heads/main' && (inputs.run_mode == 'deploy-only' || (inputs.run_mode == 'full-deploy' && needs.build-and-test.result == 'success')) }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && (inputs.run_mode == 'deploy-only' || ((inputs.run_mode == 'full-deploy' || inputs.run_mode == 'reset-and-deploy') && needs.build-and-test.result == 'success')) }}
     runs-on: ubuntu-latest
     environment: development-publish
     permissions:
@@ -174,9 +175,16 @@ jobs:
           DB_PASSWORD: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ "$RUN_MODE" != 'backend-tests-only' ]; then
-            test "$CONFIRMATION" = 'DEPLOY RAS DEVELOPMENT' || { echo 'Deployment confirmation did not match.' >&2; exit 1; }
-          fi
+          case "$RUN_MODE" in
+            backend-tests-only) ;;
+            reset-and-deploy)
+              test "$CONFIRMATION" = 'DESTROY AND REDEPLOY RAS DEVELOPMENT' || { echo 'Destructive reset confirmation did not match.' >&2; exit 1; }
+              ;;
+            deploy-only|full-deploy)
+              test "$CONFIRMATION" = 'DEPLOY RAS DEVELOPMENT' || { echo 'Deployment confirmation did not match.' >&2; exit 1; }
+              ;;
+            *) echo "Unsupported run mode: $RUN_MODE" >&2; exit 1 ;;
+          esac
           test "$AWS_REGION" = 'eu-west-3' || { echo 'Refusing an unexpected AWS region.' >&2; exit 1; }
           test -n "$AWS_TERRAFORM_ROLE_TO_ASSUME" || { echo 'Missing development-publish AWS_TERRAFORM_ROLE_TO_ASSUME. The image-publish role is not authorized to provision infrastructure.' >&2; exit 1; }
           test -n "$APP_SECRET" || { echo 'Missing environment secret TF_VAR_APP_SECRET_JSON.' >&2; exit 1; }
@@ -233,6 +241,89 @@ jobs:
             -backend-config="region=$AWS_REGION" \
             -backend-config="encrypt=true" \
             -backend-config="use_lockfile=true"
+      - name: Destroy the existing development stack only when reset mode is selected
+        if: ${{ inputs.run_mode == 'reset-and-deploy' }}
+        working-directory: infra/terraform/dev
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          test "$account_id" = '109573999710' || { echo "Refusing destroy in AWS account $account_id." >&2; exit 1; }
+          test "$AWS_REGION" = 'eu-west-3' || { echo "Refusing destroy in region $AWS_REGION." >&2; exit 1; }
+
+          # Keep the separately managed S3 backend and its state/lock files.
+          state_bucket="ras-backend-tfstate-109573999710-$AWS_REGION"
+          bucket_exists="$(aws s3api head-bucket --bucket "$state_bucket" >/dev/null 2>&1 && echo yes || echo no)"
+          test "$bucket_exists" = yes || { echo "Terraform state bucket $state_bucket is missing; refusing destroy." >&2; exit 1; }
+
+          # RDS deletion protection blocks Terraform destroy. Verify ownership before disabling it.
+          db_json="$RUNNER_TEMP/ras-db-before-destroy.json"
+          if aws rds describe-db-instances --region "$AWS_REGION" --db-instance-identifier ras-backend-dev > "$db_json" 2>/dev/null; then
+            db_arn="$(jq -er '.DBInstances[0].DBInstanceArn' "$db_json")"
+            aws rds list-tags-for-resource --region "$AWS_REGION" --resource-name "$db_arn" > "$RUNNER_TEMP/ras-db-tags.json"
+            python - "$RUNNER_TEMP/ras-db-tags.json" <<'PY'
+          import json, sys
+          tags = {x["Key"]: x["Value"] for x in json.load(open(sys.argv[1], encoding="utf-8")).get("TagList", [])}
+          expected = {"Project": "RAS-backend", "DeploymentSession": "ras-dev", "Owner": "RAS-project-owner"}
+          if any(tags.get(k) != v for k, v in expected.items()):
+              sys.exit("RDS ownership tags do not match RAS development; refusing to disable deletion protection.")
+          PY
+            if [ "$(jq -r '.DBInstances[0].DeletionProtection' "$db_json")" = true ]; then
+              aws rds modify-db-instance --region "$AWS_REGION" --db-instance-identifier ras-backend-dev --no-deletion-protection --apply-immediately >/dev/null
+              aws rds wait db-instance-available --region "$AWS_REGION" --db-instance-identifier ras-backend-dev
+            fi
+          else
+            echo "RAS development RDS instance is already absent; continuing."
+          fi
+
+          # Generate a fresh destroy plan and reject anything other than deletion/no-op.
+          destroyed=false
+          for attempt in 1 2 3; do
+            rm -f "$RUNNER_TEMP/ras-destroy.tfplan" "$RUNNER_TEMP/ras-destroy.json"
+            terraform plan -destroy -input=false -no-color -lock-timeout=5m \
+              -var="protect_database=false" \
+              -out="$RUNNER_TEMP/ras-destroy.tfplan"
+            terraform show -json "$RUNNER_TEMP/ras-destroy.tfplan" > "$RUNNER_TEMP/ras-destroy.json"
+            python - "$RUNNER_TEMP/ras-destroy.json" <<'PY'
+          import json, sys
+          plan = json.load(open(sys.argv[1], encoding="utf-8"))
+          changes = plan.get("resource_changes", [])
+          bad = []
+          for item in changes:
+              address = item.get("address", "?")
+              actions = item.get("change", {}).get("actions", [])
+              if "aws_s3_bucket" in address or actions not in (["delete"], ["no-op"]):
+                  bad.append((address, actions))
+          if bad:
+              for address, actions in bad:
+                  print(f"Rejected destroy action {address}: {actions}", file=sys.stderr)
+              sys.exit("Destroy plan contains an unexpected action or a Terraform-managed S3 bucket.")
+          deletions = [x for x in changes if x.get("change", {}).get("actions") == ["delete"]]
+          if not deletions:
+              print("No managed development resources remain to destroy.")
+          else:
+              print(f"Destroy plan safety PASS: {len(deletions)} managed resources will be deleted; state bucket is excluded.")
+          PY
+            if terraform apply -input=false -auto-approve "$RUNNER_TEMP/ras-destroy.tfplan"; then
+              destroyed=true
+              break
+            fi
+            echo "Destroy attempt $attempt did not complete. Refreshing state and generating a new plan." >&2
+            sleep 15
+          done
+          test "$destroyed" = true || { echo 'Development destroy did not complete after three fresh-plan attempts.' >&2; exit 1; }
+
+          # Confirm the backend state bucket survived and the development Terraform state is empty.
+          aws s3api head-bucket --bucket "$state_bucket"
+          terraform state list > "$RUNNER_TEMP/ras-state-after-destroy.txt"
+          if [ -s "$RUNNER_TEMP/ras-state-after-destroy.txt" ]; then
+            cat "$RUNNER_TEMP/ras-state-after-destroy.txt"
+            echo 'Terraform still tracks resources after destroy; refusing to continue to redeployment.' >&2
+            exit 1
+          fi
+          echo 'Development resources destroyed. Terraform state bucket and state backend preserved.'
       - name: Verify and recover only unchanged deployment resources
         working-directory: infra/terraform/dev
         env:
@@ -555,7 +646,7 @@ jobs:
   android-apk:
     name: Test and build Android release APK against deployed API
     needs: provision-publish-deploy
-    if: ${{ github.ref == 'refs/heads/main' && needs.provision-publish-deploy.result == 'success' && (inputs.run_mode == 'deploy-only' || inputs.run_mode == 'full-deploy') }}
+    if: ${{ github.ref == 'refs/heads/main' && needs.provision-publish-deploy.result == 'success' && (inputs.run_mode == 'deploy-only' || inputs.run_mode == 'full-deploy' || inputs.run_mode == 'reset-and-deploy') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
