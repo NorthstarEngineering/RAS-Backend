@@ -53,10 +53,10 @@ write_app_env() {
   else
     jq -er --arg role "$role" --arg password_key "$password_key" --arg port "$port" --arg host "$DATABASE_ENDPOINT" --arg db "$DB_NAME" '
       . as $s |
-      if ($s[$password_key] | test("^[A-Za-z0-9._~@-]+$")) then
+      if (($s.JWT_SECRET | test("^[A-Za-z0-9._~-]{32,}$")) and ($s[$password_key] | test("^[A-Za-z0-9._~@-]+$"))) then
         ($s[$password_key] | @uri) as $encoded_password |
-        ("DATABASE_URL=postgres://\($role):\($encoded_password)@\($host):5432/\($db)?sslmode=require" + (if $port == "" then "" else "\nPORT=\($port)" end))
-      else error("Database password is invalid") end
+        ("DATABASE_URL=postgres://\($role):\($encoded_password)@\($host):5432/\($db)?sslmode=require\nJWT_SECRET=\($s.JWT_SECRET)" + (if $port == "" then "" else "\nPORT=\($port)" end))
+      else error("JWT or database password is invalid") end
     ' <<<"$secret_json" >"$file"
   fi
   chmod 0600 "$file"
