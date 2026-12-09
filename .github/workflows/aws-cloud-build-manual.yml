@@ -75,7 +75,15 @@ jobs:
       - name: Format and validate isolated kubeadm Terraform
         shell: bash
         run: |
+          set -euo pipefail
           terraform fmt -check -recursive infra/terraform/kubeadm
+
+          # First resolve local modules/providers so the lock file can be
+          # populated for the Linux GitHub Actions runner.
+          terraform -chdir=infra/terraform/kubeadm init -backend=false -input=false
+          terraform -chdir=infra/terraform/kubeadm providers lock -platform=linux_amd64
+
+          # Reinitialize read-only after the Linux provider checksum is recorded.
           terraform -chdir=infra/terraform/kubeadm init -backend=false -input=false -lockfile=readonly
           terraform -chdir=infra/terraform/kubeadm validate -no-color
       - name: Set up Helm
