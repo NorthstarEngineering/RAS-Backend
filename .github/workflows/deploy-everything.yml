@@ -300,7 +300,7 @@ jobs:
                 ;;
               *) echo "Refusing unexpected tainted address: $address" >&2; exit 1 ;;
             esac
-            terraform state untaint "$address"
+            terraform untaint "$address"
           done < "$tainted_file"
           rm -f "$state_file" "$tainted_file"
           trap - EXIT
