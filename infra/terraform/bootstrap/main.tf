@@ -93,35 +93,6 @@ resource "aws_iam_role_policy" "github_terraform" {
         Condition = merge(local.resource_region_condition, local.project_tag_condition)
       },
       {
-        Sid      = "LaunchOnlySmallProjectHostInTaggedSubnet"
-        Effect   = "Allow"
-        Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:network-interface/*"
-        Condition = {
-          StringEquals = {
-            "aws:RequestedRegion" = var.aws_region
-            "ec2:InstanceType"    = "t3.micro"
-          }
-          StringLike = {
-            "ec2:Vpc" = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:vpc/*"
-          }
-        }
-      },
-      {
-        Sid      = "LaunchOnlyIntoTaggedProjectSubnet"
-        Effect   = "Allow"
-        Action   = "ec2:RunInstances"
-        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subnet/*"
-        Condition = {
-          StringEquals = {
-            "aws:RequestedRegion"               = var.aws_region
-            "ec2:ResourceTag/Project"           = "RAS-backend"
-            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
-            "ec2:InstanceType"                  = "t3.micro"
-          }
-        }
-      },
-      {
         Sid      = "CreateNetworkChildrenOnlyInsideTaggedProjectVpc"
         Effect   = "Allow"
         Action   = ["ec2:CreateSubnet", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup"]
@@ -150,19 +121,6 @@ resource "aws_iam_role_policy" "github_terraform" {
         Effect   = "Allow"
         Action   = ["ec2:ModifyVpcAttribute", "ec2:ModifySubnetAttribute", "ec2:AttachInternetGateway", "ec2:AssociateRouteTable", "ec2:CreateRoute", "ec2:ModifyInstanceAttribute"]
         Resource = "*"
-        Condition = {
-          StringEquals = {
-            "aws:RequestedRegion"               = var.aws_region
-            "ec2:ResourceTag/Project"           = "RAS-backend"
-            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
-          }
-        }
-      },
-      {
-        Sid      = "AuthorizeRulesOnlyOnTaggedProjectSecurityGroups"
-        Effect   = "Allow"
-        Action   = ["ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress"]
-        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*"
         Condition = {
           StringEquals = {
             "aws:RequestedRegion"               = var.aws_region
@@ -318,6 +276,127 @@ resource "aws_iam_role_policy" "github_terraform" {
       }
     ]
   })
+}
+
+resource "aws_iam_policy" "github_terraform_ec2_launch" {
+  name        = "ras-backend-dev-github-terraform-ec2-launch"
+  description = "Least-privilege EC2 launch and security-group rule permissions for the RAS dev host."
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "LaunchT3MicroNetworkInterfaceInDeploymentVpc"
+        Effect   = "Allow"
+        Action   = "ec2:RunInstances"
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:network-interface/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = var.aws_region
+            "ec2:InstanceType"    = "t3.micro"
+          }
+          StringLike = {
+            "ec2:Vpc" = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:vpc/*"
+          }
+        }
+      },
+      {
+        Sid      = "LaunchOnlyInTaggedRasSubnet"
+        Effect   = "Allow"
+        Action   = "ec2:RunInstances"
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subnet/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"               = var.aws_region
+            "ec2:ResourceTag/Project"           = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
+            "ec2:InstanceType"                  = "t3.micro"
+          }
+        }
+      },
+      {
+        Sid    = "LaunchTaggedT3MicroInstanceAndVolume"
+        Effect = "Allow"
+        Action = "ec2:RunInstances"
+        Resource = [
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:volume/*",
+        ]
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"              = var.aws_region
+            "aws:RequestTag/Project"           = "RAS-backend"
+            "aws:RequestTag/DeploymentSession" = "ras-dev"
+            "aws:RequestTag/Owner"             = "RAS-project-owner"
+            "ec2:InstanceType"                 = "t3.micro"
+          }
+        }
+      },
+      {
+        Sid      = "UseOnlyTaggedRasSecurityGroup"
+        Effect   = "Allow"
+        Action   = "ec2:RunInstances"
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"               = var.aws_region
+            "ec2:ResourceTag/Project"           = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
+            "ec2:InstanceType"                  = "t3.micro"
+          }
+        }
+      },
+      {
+        Sid      = "UseOnlyCanonicalUbuntuImage"
+        Effect   = "Allow"
+        Action   = "ec2:RunInstances"
+        Resource = "arn:aws:ec2:${var.aws_region}::image/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = var.aws_region
+            "ec2:Owner"           = "099720109477"
+            "ec2:InstanceType"    = "t3.micro"
+          }
+        }
+      },
+      {
+        Sid      = "AuthorizeRulesOnTaggedRasSecurityGroups"
+        Effect   = "Allow"
+        Action   = ["ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress"]
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"               = var.aws_region
+            "ec2:ResourceTag/Project"           = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
+          }
+        }
+      },
+      {
+        Sid      = "TagRasSecurityGroupRulesAtCreation"
+        Effect   = "Allow"
+        Action   = ["ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress"]
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group-rule/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"              = var.aws_region
+            "aws:RequestTag/Project"           = "RAS-backend"
+            "aws:RequestTag/DeploymentSession" = "ras-dev"
+            "aws:RequestTag/Owner"             = "RAS-project-owner"
+          }
+        }
+      },
+    ]
+  })
+  tags = {
+    Project           = "RAS-backend"
+    DeploymentSession = "ras-dev"
+    Owner             = "RAS-project-owner"
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "github_terraform_ec2_launch" {
+  role       = aws_iam_role.github_terraform.name
+  policy_arn = aws_iam_policy.github_terraform_ec2_launch.arn
 }
 
 resource "aws_s3_bucket" "terraform_state" {
