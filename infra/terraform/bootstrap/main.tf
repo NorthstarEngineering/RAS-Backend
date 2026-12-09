@@ -178,9 +178,9 @@ resource "aws_iam_role_policy" "github_terraform" {
         Condition = local.project_tag_condition
       },
       {
-        Sid      = "ConfigureOnlyProjectIamRoles"
+        Sid      = "ConfigureAndDeleteOnlyProjectIamRoles"
         Effect   = "Allow"
-        Action   = ["iam:GetRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:GetRolePolicy", "iam:DeleteRolePolicy", "iam:GetInstanceProfile", "iam:AddRoleToInstanceProfile", "iam:RemoveRoleFromInstanceProfile", "iam:ListInstanceProfilesForRole"]
+        Action   = ["iam:GetRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:GetRolePolicy", "iam:DeleteRolePolicy", "iam:DeleteRole", "iam:DetachRolePolicy", "iam:GetInstanceProfile", "iam:AddRoleToInstanceProfile", "iam:RemoveRoleFromInstanceProfile", "iam:DeleteInstanceProfile", "iam:ListInstanceProfilesForRole"]
         Resource = concat(local.runtime_role_arns, [local.host_instance_profile_arn])
       },
       {
@@ -273,7 +273,38 @@ resource "aws_iam_role_policy" "github_terraform" {
         Effect   = "Allow"
         Action   = "s3:DeleteObject"
         Resource = "${local.state_bucket_arn}/ras-backend/dev/terraform.tfstate.tflock"
-      }
+      },
+      {
+        Sid      = "DestroyTaggedProjectNetworking"
+        Effect   = "Allow"
+        Action   = ["ec2:RevokeSecurityGroupIngress", "ec2:DisassociateRouteTable"]
+        Resource = [
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group-rule/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:route-table/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subnet/*",
+        ]
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"               = var.aws_region
+            "ec2:ResourceTag/Project"           = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
+          }
+        }
+      },
+      {
+        Sid       = "DeleteProjectEcrLifecyclePolicies"
+        Effect    = "Allow"
+        Action    = "ecr:DeleteLifecyclePolicy"
+        Resource  = local.ecr_repo_arn
+        Condition = local.resource_region_condition
+      },
+      {
+        Sid      = "DeleteProjectHttpApiRoutesAndStages"
+        Effect   = "Allow"
+        Action   = "apigateway:DELETE"
+        Resource = "arn:aws:apigateway:${var.aws_region}::/apis/*"
+      },
     ]
   })
 }
