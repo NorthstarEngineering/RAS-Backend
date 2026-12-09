@@ -365,7 +365,9 @@ resource "aws_iam_policy" "github_terraform_ec2_launch" {
         Condition = {
           StringEquals = {
             "aws:RequestedRegion" = var.aws_region
-            "ec2:Owner"           = "099720109477"
+            # RunInstances authorization supplies the canonical AMI owner alias
+            # (`amazon`) even when the AMI catalog OwnerId is numeric.
+            "ec2:Owner" = "amazon"
           }
         }
       },
