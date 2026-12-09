@@ -188,7 +188,7 @@ variable "github_repository" {
 }
 
 variable "kubernetes_version" {
-  description = "Kubernetes minor version, for example v1.35; verify official support at deployment time."
+  description = "Kubernetes minor version, aligned with ansible/cloud/site.yml; verify official support at deployment time."
   type        = string
-  default     = "v1.35"
+  default     = "v1.37"
 }
