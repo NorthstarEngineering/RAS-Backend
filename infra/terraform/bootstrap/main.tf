@@ -88,9 +88,38 @@ resource "aws_iam_role_policy" "github_terraform" {
       {
         Sid       = "CreateTaggedProjectNetworkingAndHost"
         Effect    = "Allow"
-        Action    = ["ec2:CreateVpc", "ec2:CreateInternetGateway", "ec2:CreateTags", "ec2:RunInstances"]
+        Action    = ["ec2:CreateVpc", "ec2:CreateInternetGateway", "ec2:CreateTags"]
         Resource  = "*"
         Condition = merge(local.resource_region_condition, local.project_tag_condition)
+      },
+      {
+        Sid      = "LaunchOnlySmallProjectHostInTaggedSubnet"
+        Effect   = "Allow"
+        Action   = "ec2:RunInstances"
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:network-interface/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = var.aws_region
+            "ec2:InstanceType"    = "t3.micro"
+          }
+          StringLike = {
+            "ec2:Vpc" = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:vpc/*"
+          }
+        }
+      },
+      {
+        Sid      = "LaunchOnlyIntoTaggedProjectSubnet"
+        Effect   = "Allow"
+        Action   = "ec2:RunInstances"
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subnet/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"               = var.aws_region
+            "ec2:ResourceTag/Project"           = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
+            "ec2:InstanceType"                  = "t3.micro"
+          }
+        }
       },
       {
         Sid      = "CreateNetworkChildrenOnlyInsideTaggedProjectVpc"
@@ -119,8 +148,21 @@ resource "aws_iam_role_policy" "github_terraform" {
       {
         Sid      = "ConfigureTaggedProjectNetworkingAndHost"
         Effect   = "Allow"
-        Action   = ["ec2:ModifyVpcAttribute", "ec2:ModifySubnetAttribute", "ec2:AttachInternetGateway", "ec2:AssociateRouteTable", "ec2:CreateRoute", "ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress", "ec2:ModifyInstanceAttribute"]
+        Action   = ["ec2:ModifyVpcAttribute", "ec2:ModifySubnetAttribute", "ec2:AttachInternetGateway", "ec2:AssociateRouteTable", "ec2:CreateRoute", "ec2:ModifyInstanceAttribute"]
         Resource = "*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"               = var.aws_region
+            "ec2:ResourceTag/Project"           = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
+          }
+        }
+      },
+      {
+        Sid      = "AuthorizeRulesOnlyOnTaggedProjectSecurityGroups"
+        Effect   = "Allow"
+        Action   = ["ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress"]
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*"
         Condition = {
           StringEquals = {
             "aws:RequestedRegion"               = var.aws_region
