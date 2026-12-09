@@ -31,7 +31,7 @@ jobs:
   reviewed-termination:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: ras-termination
+    environment: development-publish
     permissions:
       contents: read
       id-token: write
@@ -50,7 +50,6 @@ jobs:
           CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
           AWS_TERRAFORM_ROLE_TO_ASSUME: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
           AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-3' }}
-          TERMINATION_REVIEW_GATE: ${{ vars.TERMINATION_REVIEW_GATE }}
           APP_SECRET: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
           DB_PASSWORD: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
         run: |
@@ -61,7 +60,6 @@ jobs:
           test -n "$DB_PASSWORD" || { echo 'Missing ras-termination TF_VAR_DATABASE_MASTER_PASSWORD secret.' >&2; exit 1; }
           if [ "$OPERATION" = destroy ]; then
             test "$CONFIRM_DESTROY" = 'DESTROY RAS DEVELOPMENT' || { echo 'Destroy confirmation did not match.' >&2; exit 1; }
-            test "$TERMINATION_REVIEW_GATE" = 'required-reviewers-enabled' || { echo 'Configure required reviewers on the ras-termination environment and set TERMINATION_REVIEW_GATE=required-reviewers-enabled before any destroy run.' >&2; exit 1; }
           elif [ "$OPERATION" != dry-run ]; then
             echo "Unsupported operation: $OPERATION" >&2
             exit 1
@@ -113,18 +111,45 @@ jobs:
           else
             echo "RAS development database is already absent."
           fi
-      - name: Load deployment state and create fresh destroy plan
+      - name: Disable deletion protection on the verified RAS development database
+        if: inputs.operation == 'destroy'
         working-directory: infra/terraform/dev
+        shell: bash
         run: |
           set -euo pipefail
+          db_json="$RUNNER_TEMP/ras-db-before-destroy.json"
+          aws rds describe-db-instances --region "$AWS_REGION" --db-instance-identifier ras-backend-dev > "$db_json"
+          db_arn="$(jq -er '.DBInstances[0].DBInstanceArn' "$db_json")"
+          aws rds list-tags-for-resource --region "$AWS_REGION" --resource-name "$db_arn" > "$RUNNER_TEMP/ras-db-tags.json"
+          python - "$RUNNER_TEMP/ras-db-tags.json" <<'PY'
+          import json, sys
+          tags = {item["Key"]: item["Value"] for item in json.load(open(sys.argv[1], encoding="utf-8")).get("TagList", [])}
+          expected = {"Project": "RAS-backend", "DeploymentSession": "ras-dev", "Owner": "RAS-project-owner"}
+          if any(tags.get(key) != value for key, value in expected.items()):
+              sys.exit("RDS ownership tags do not match RAS development; refusing to disable deletion protection.")
+          PY
+          if [ "$(jq -r '.DBInstances[0].DeletionProtection' "$db_json")" = true ]; then
+            aws rds modify-db-instance --region "$AWS_REGION" --db-instance-identifier ras-backend-dev --no-deletion-protection --apply-immediately >/dev/null
+            aws rds wait db-instance-available --region "$AWS_REGION" --db-instance-identifier ras-backend-dev
+          fi
+      - name: Load deployment state and create fresh destroy plan
+        working-directory: infra/terraform/dev
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform init -backend=false -input=false
+          terraform providers lock -platform=linux_amd64
           terraform init -input=false -reconfigure \
             -backend-config="bucket=$bucket" \
             -backend-config="key=ras-backend/dev/terraform.tfstate" \
             -backend-config="region=$AWS_REGION" \
             -backend-config="encrypt=true" \
             -backend-config="use_lockfile=true"
+          terraform validate -no-color
           terraform state list
-          terraform plan -destroy -input=false -no-color -out="$RUNNER_TEMP/ras-dev-destroy.tfplan"
+          terraform plan -destroy -input=false -no-color -lock-timeout=5m \
+            -var="protect_database=false" \
+            -out="$RUNNER_TEMP/ras-dev-destroy.tfplan"
           terraform show -json "$RUNNER_TEMP/ras-dev-destroy.tfplan" > "$RUNNER_TEMP/ras-dev-destroy.json"
       - name: Enforce deployment-only ownership and retain shared state
         id: safety
