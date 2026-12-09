@@ -2,10 +2,11 @@ name: Deploy RAS everything
 run-name: Deploy RAS (${{ inputs.run_mode }}) - ${{ github.sha }}
 
 on:
+  # One deliberate full deployment per manual dispatch; no duplicate push run.
   workflow_dispatch:
     inputs:
       run_mode:
-        description: Select backend tests, deployment-only, or complete deployment
+        description: Select backend tests, deployment-only, or complete application deployment
         required: true
         type: choice
         options:
@@ -14,7 +15,7 @@ on:
           - full-deploy
         default: full-deploy
       confirm_deployment:
-        description: For deployment type DEPLOY RAS DEVELOPMENT
+        description: Type DEPLOY RAS DEVELOPMENT to authorize image publishing and application deployment
         required: false
         type: string
 
@@ -35,10 +36,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: services/auth-api/go.mod
           cache: false
+
       - name: Test and build all ten Go modules
         shell: bash
         run: |
@@ -53,10 +56,12 @@ jobs:
             echo "==> $module"
             (cd "$module" && go test -count=1 ./... && go build ./...)
           done
-      - name: Run PostgreSQL bootstrap, Goose migrations, and API health smoke
+
+      - name: Run PostgreSQL bootstrap, Goose migrations, and ten API health checks
+        shell: bash
         run: |
           set -euo pipefail
-          cat > .env <<'EOF'
+          cat > .env <<'ENV'
           APP_ENV=production
           DB_NAME=restaurant_db
           DB_PORT_FORWARD=5432
@@ -78,46 +83,55 @@ jobs:
           SEED_CEO_NAME=CEO
           SEED_CEO_EMAIL=smoke@example.test
           SEED_CEO_PASSWORD=Smoke@Ceo123456789
-          EOF
+          ENV
           docker compose --env-file .env -f deploy/docker-compose.yml config --quiet
-          docker compose --env-file .env -p ras-deploy-ci -f deploy/docker-compose.yml up -d --build --wait --wait-timeout 300
+          docker compose --env-file .env -p ras-deploy-ci -f deploy/docker-compose.yml up -d --build --wait --wait-timeout 360
           for port in {9001..9010}; do
-            curl --fail --silent --show-error "http://127.0.0.1:${port}/health" || {
-              if [ "$port" = 9008 ] || [ "$port" = 9010 ]; then
-                curl --fail --silent --show-error "http://127.0.0.1:${port}/healthz"
-              else
-                exit 1
-              fi
-            }
+            if [ "$port" = 9008 ] || [ "$port" = 9010 ]; then
+              curl --fail --silent --show-error "http://127.0.0.1:${port}/healthz"
+            else
+              curl --fail --silent --show-error "http://127.0.0.1:${port}/health"
+            fi
           done
-      - name: Capture stack logs after failure
+
+      - name: Capture Compose logs on failure
         if: failure()
         run: docker compose --env-file .env -p ras-deploy-ci -f deploy/docker-compose.yml logs --no-color
+
       - name: Stop disposable CI containers
         if: always()
-        run: docker compose --env-file .env -p ras-deploy-ci -f deploy/docker-compose.yml down
-      - name: Record successful backend test commit
+        run: docker compose --env-file .env -p ras-deploy-ci -f deploy/docker-compose.yml down --volumes --remove-orphans
+
+      - name: Record exact-commit backend test proof
         if: success()
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p reports
           {
+            printf '# RAS backend test proof\n\n'
+            printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
+            printf -- '- Workflow run: `%s`\n' "$GITHUB_RUN_ID"
+            printf -- '- Result: all ten Go modules and disposable PostgreSQL/Goose/API smoke passed\n'
+          } > reports/backend-test-proof.md
+          {
             printf 'commit=%s\n' "$GITHUB_SHA"
             printf 'workflow_run_id=%s\n' "$GITHUB_RUN_ID"
-            printf 'job=Test backend and database stack\n'
           } > reports/backend-test-proof.txt
+
       - name: Upload backend test proof
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: backend-test-proof-${{ github.sha }}
-          path: reports/backend-test-proof.txt
+          path: reports/backend-test-proof.*
           if-no-files-found: error
+          retention-days: 30
 
-  provision-publish-deploy:
-    name: Provision, publish, migrate, and deploy
+  publish-migrate-deploy:
+    name: Reuse applied infrastructure, publish, migrate, and deploy
     needs: build-and-test
-    if: ${{ always() && github.ref == 'refs/heads/main' && (inputs.run_mode == 'deploy-only' || (inputs.run_mode == 'full-deploy' && needs.build-and-test.result == 'success')) }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.run_mode == 'deploy-only' || (inputs.run_mode == 'full-deploy' && needs.build-and-test.result == 'success')) }}
     runs-on: ubuntu-latest
     environment: development-publish
     permissions:
@@ -126,16 +140,14 @@ jobs:
       id-token: write
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
-      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
-      TF_VAR_app_secret_json: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
-      TF_VAR_database_master_password: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
     outputs:
       api_gateway_base_url: ${{ steps.outputs.outputs.api_gateway_base_url }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-      - name: Require successful tests for this exact commit
+
+      - name: Require successful backend proof for this exact commit
         if: ${{ inputs.run_mode == 'deploy-only' }}
         uses: actions/github-script@v7
         with:
@@ -145,11 +157,10 @@ jobs:
               repo: context.repo.repo,
               workflow_id: 'deploy-everything.yml',
               head_sha: context.sha,
-              event: 'workflow_dispatch',
               per_page: 100,
             });
             for (const run of runs) {
-              if (run.id === context.runId || run.head_sha !== context.sha || run.status !== 'completed') continue;
+              if (run.id === context.runId || run.head_sha !== context.sha || run.status !== 'completed' || run.conclusion !== 'success') continue;
               const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
@@ -157,322 +168,125 @@ jobs:
                 filter: 'latest',
                 per_page: 100,
               });
-              const passed = jobs.some(job => job.name === 'Test backend and database stack' && job.conclusion === 'success');
-              if (passed) {
-                core.notice(`Verified backend tests passed for ${context.sha} in workflow run ${run.id}.`);
+              if (jobs.some(job => job.name === 'Test backend and database stack' && job.conclusion === 'success')) {
+                core.notice(`Verified successful backend tests for exact commit ${context.sha} in run ${run.id}.`);
                 return;
               }
             }
-            core.setFailed(`No completed successful backend-test job exists for exact commit ${context.sha}. Run backend-tests-only first.`);
-      - name: Validate confirmation and deployment inputs
+            core.setFailed(`No successful backend test run exists for exact commit ${context.sha}. Push to main, run backend-tests-only, or select full-deploy.`);
+
+      - name: Validate deployment confirmation and configured environment
         env:
           CONFIRMATION: ${{ inputs.confirm_deployment }}
-          RUN_MODE: ${{ inputs.run_mode }}
           AWS_TERRAFORM_ROLE_TO_ASSUME: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
-          AWS_REGION: ${{ vars.AWS_REGION }}
           APP_SECRET: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
-          DB_PASSWORD: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
+        shell: bash
         run: |
           set -euo pipefail
-          case "$RUN_MODE" in
-            backend-tests-only) ;;
-            deploy-only|full-deploy)
-              test "$CONFIRMATION" = 'DEPLOY RAS DEVELOPMENT' || { echo 'Deployment confirmation did not match.' >&2; exit 1; }
-              ;;
-            *) echo "Unsupported run mode: $RUN_MODE" >&2; exit 1 ;;
-          esac
+          test "$CONFIRMATION" = 'DEPLOY RAS DEVELOPMENT' || { echo 'Type DEPLOY RAS DEVELOPMENT to continue.' >&2; exit 1; }
           test "$AWS_REGION" = 'eu-west-3' || { echo 'Refusing an unexpected AWS region.' >&2; exit 1; }
-          test -n "$AWS_TERRAFORM_ROLE_TO_ASSUME" || { echo 'Missing development-publish AWS_TERRAFORM_ROLE_TO_ASSUME. The image-publish role is not authorized to provision infrastructure.' >&2; exit 1; }
+          test -n "$AWS_TERRAFORM_ROLE_TO_ASSUME" || { echo 'Missing environment variable AWS_TERRAFORM_ROLE_TO_ASSUME.' >&2; exit 1; }
           test -n "$APP_SECRET" || { echo 'Missing environment secret TF_VAR_APP_SECRET_JSON.' >&2; exit 1; }
-          test -n "$DB_PASSWORD" || { echo 'Missing environment secret TF_VAR_DATABASE_MASTER_PASSWORD.' >&2; exit 1; }
+
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.16.0
           terraform_wrapper: false
+
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
           aws-region: ${{ vars.AWS_REGION }}
-      - name: Verify AWS account and deployment region
-        env:
-          AWS_REGION: ${{ vars.AWS_REGION }}
+
+      - name: Verify AWS account and existing Terraform state bucket
         shell: bash
         run: |
           set -euo pipefail
           account_id="$(aws sts get-caller-identity --query Account --output text)"
           test "$account_id" = '109573999710' || { echo "Unexpected AWS account: $account_id" >&2; exit 1; }
-          echo "Verified deployment account $account_id and region $AWS_REGION."
-          echo 'AWS usage is managed by the account billing settings; this run does not disable billing controls.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Ensure isolated persistent Terraform state bucket
-        env:
-          AWS_REGION: ${{ vars.AWS_REGION }}
-        run: |
-          set -euo pipefail
           bucket="ras-backend-tfstate-109573999710-${AWS_REGION}"
-          owned="$(aws s3api list-buckets --query "Buckets[?Name=='${bucket}'].Name | [0]" --output text)"
-          if [ "$owned" = "None" ] || [ -z "$owned" ]; then
-            aws s3api create-bucket --bucket "$bucket" --region "$AWS_REGION" --create-bucket-configuration "LocationConstraint=$AWS_REGION"
-            aws s3api put-bucket-tagging --bucket "$bucket" --tagging 'TagSet=[{Key=Project,Value=RAS-backend},{Key=DeploymentSession,Value=ras-dev},{Key=Owner,Value=RAS-project-owner}]'
-          else
-            tags="$(aws s3api get-bucket-tagging --bucket "$bucket" --query 'TagSet[?Key==`DeploymentSession`].Value | [0]' --output text)"
-            if [ "$tags" != 'ras-dev' ]; then
-              echo "Refusing to change existing unowned bucket $bucket." >&2
-              exit 1
-            fi
-          fi
-          aws s3api put-public-access-block --bucket "$bucket" --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-          aws s3api put-bucket-ownership-controls --bucket "$bucket" --ownership-controls 'Rules=[{ObjectOwnership=BucketOwnerEnforced}]'
-          aws s3api put-bucket-encryption --bucket "$bucket" --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
-          aws s3api put-bucket-versioning --bucket "$bucket" --versioning-configuration Status=Enabled
-          echo "Verified persistent state bucket: $bucket"
-          echo "bucket=$bucket" >> "$GITHUB_ENV"
-      - name: Terraform format, init, validate, and authoritative plan
+          aws s3api head-bucket --bucket "$bucket"
+          echo "Verified account $account_id, region $AWS_REGION and existing state bucket $bucket."
+          echo 'This workflow does not create, replace, or destroy infrastructure.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Initialize and validate Terraform state without applying infrastructure
         working-directory: infra/terraform/dev
+        shell: bash
         run: |
           set -euo pipefail
           terraform fmt -check -recursive
           terraform init -input=false -reconfigure \
-            -backend-config="bucket=$bucket" \
+            -backend-config="bucket=ras-backend-tfstate-109573999710-${AWS_REGION}" \
             -backend-config="key=ras-backend/dev/terraform.tfstate" \
-            -backend-config="region=$AWS_REGION" \
+            -backend-config="region=${AWS_REGION}" \
             -backend-config="encrypt=true" \
             -backend-config="use_lockfile=true"
-      - name: Verify and recover only unchanged deployment resources
-        working-directory: infra/terraform/dev
-        env:
-          EXPECTED_APP_SECRETS: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
-          EXPECTED_DATABASE_PASSWORD: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
-        run: |
-          set -euo pipefail
-          state_file="$RUNNER_TEMP/ras-state.json"
-          tainted_file="$RUNNER_TEMP/ras-tainted-addresses.txt"
-          trap 'rm -f "$state_file" "$tainted_file"' EXIT
-          terraform state pull > "$state_file"
-          python - "$state_file" "$tainted_file" <<'PY'
-          import json, sys
-          allowed = {
-              "aws_ssm_parameter.application_secrets",
-              "module.database.aws_ssm_parameter.master_password",
-              "aws_lambda_function.authorizer",
-              "module.database.aws_db_subnet_group.this",
-              "module.network.aws_security_group.application",
-          }
-          state = json.load(open(sys.argv[1], encoding="utf-8"))
-          tainted = []
-          unexpected = []
-          for resource in state.get("resources", []):
-              prefix = resource.get("module", "")
-              address = ".".join(part for part in (prefix, resource["type"], resource["name"]) if part)
-              for instance in resource.get("instances", []):
-                  if instance.get("status") == "tainted":
-                      (tainted if address in allowed else unexpected).append(address)
-          if unexpected:
-              sys.exit("Refusing to clear unexpected tainted Terraform resources: " + ", ".join(sorted(set(unexpected))))
-          with open(sys.argv[2], "w", encoding="utf-8") as output:
-              output.write("\n".join(sorted(set(tainted))))
-              if tainted:
-                  output.write("\n")
-          print(f"Verified Terraform state; {len(set(tainted))} allowed secret parameter(s) require reconciliation.")
-          PY
-          verify_parameter() {
-            local name="$1"
-            local expected="$2"
-            local value_file tags_file
-            value_file="$(mktemp "$RUNNER_TEMP/ras-parameter.XXXXXX")"
-            tags_file="$(mktemp "$RUNNER_TEMP/ras-tags.XXXXXX")"
-            trap 'rm -f "$value_file" "$tags_file"' RETURN
-            aws ssm get-parameter --region "$AWS_REGION" --name "$name" --with-decryption --query 'Parameter.Value' --output text > "$value_file"
-            aws ssm list-tags-for-resource --region "$AWS_REGION" --resource-type Parameter --resource-id "$name" > "$tags_file"
-            PARAM_EXPECTED="$expected" python - "$value_file" "$tags_file" <<'PY'
-          import json, os, pathlib, sys
-          actual = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").rstrip("\r\n")
-          if actual != os.environ["PARAM_EXPECTED"]:
-              sys.exit("Stored deployment secret differs from the configured secret; refusing state reconciliation.")
-          tags = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")).get("TagList", [])
-          actual_tags = {tag["Key"]: tag["Value"] for tag in tags}
-          required = {"Project": "RAS-backend", "DeploymentSession": "ras-dev", "Owner": "RAS-project-owner"}
-          if any(actual_tags.get(key) != value for key, value in required.items()):
-              sys.exit("Stored parameter ownership tags do not match this deployment; refusing state reconciliation.")
-          PY
-            trap - RETURN
-            rm -f "$value_file" "$tags_file"
-          }
-          verify_tainted_resource() {
-            local address="$1" config_file tags_file
-            config_file="$(mktemp "$RUNNER_TEMP/ras-resource-config.XXXXXX")"
-            tags_file="$(mktemp "$RUNNER_TEMP/ras-resource-tags.XXXXXX")"
-            trap 'rm -f "$config_file" "$tags_file"' RETURN
-            case "$address" in
-              aws_lambda_function.authorizer)
-                local function_arn
-                function_arn="arn:aws:lambda:${AWS_REGION}:$(aws sts get-caller-identity --query Account --output text):function:ras-backend-dev-jwt-authorizer"
-                aws lambda get-function-configuration --region "$AWS_REGION" --function-name ras-backend-dev-jwt-authorizer > "$config_file"
-                aws lambda list-tags --region "$AWS_REGION" --resource "$function_arn" > "$tags_file"
-                ;;
-              module.database.aws_db_subnet_group.this)
-                local subnet_group_arn
-                aws rds describe-db-subnet-groups --region "$AWS_REGION" --db-subnet-group-name ras-backend-private-db > "$config_file"
-                subnet_group_arn="$(jq -er '.DBSubnetGroups[0].DBSubnetGroupArn' "$config_file")"
-                aws rds list-tags-for-resource --region "$AWS_REGION" --resource-name "$subnet_group_arn" > "$tags_file"
-                ;;
-              module.network.aws_security_group.application)
-                local security_group_id
-                security_group_id="$(python - "$state_file" "$address" <<'PY'
-          import json, sys
-          state = json.load(open(sys.argv[1], encoding="utf-8"))
-          for resource in state.get("resources", []):
-              address = ".".join(part for part in (resource.get("module", ""), resource["type"], resource["name"]) if part)
-              if address == sys.argv[2]:
-                  instances = resource.get("instances", [])
-                  if len(instances) != 1 or instances[0].get("status") != "tainted":
-                      sys.exit("Security group state is not the expected single tainted instance.")
-                  print(instances[0].get("attributes", {}).get("id", ""))
-                  break
-          else:
-              sys.exit("Security group is missing from the Terraform state.")
-          PY
-          )"
-                test -n "$security_group_id" || { echo 'Could not identify the tainted security group from Terraform state.' >&2; return 1; }
-                aws ec2 describe-security-groups --region "$AWS_REGION" --group-ids "$security_group_id" > "$config_file"
-                ;;
-              *) echo "Refusing resource verification for unexpected address: $address" >&2; return 1 ;;
-            esac
-            python - "$state_file" "$address" "$config_file" "$tags_file" <<'PY'
-          import json, sys
-          state = json.load(open(sys.argv[1], encoding="utf-8"))
-          address, config_path, tags_path = sys.argv[2:]
-          resource = None
-          for item in state.get("resources", []):
-              current = ".".join(part for part in (item.get("module", ""), item["type"], item["name"]) if part)
-              if current == address:
-                  resource = item
-                  break
-          if resource is None or len(resource.get("instances", [])) != 1:
-              sys.exit(f"Refusing recovery: {address} is not one exact Terraform instance.")
-          instance = resource["instances"][0]
-          if instance.get("status") != "tainted":
-              sys.exit(f"Refusing recovery: {address} is not marked tainted.")
-          expected = instance.get("attributes", {})
-          state_tags = expected.get("tags_all") or expected.get("tags") or {}
-          required = {"Project": "RAS-backend", "DeploymentSession": "ras-dev", "Owner": "RAS-project-owner"}
-          if any(state_tags.get(k) != v for k, v in required.items()):
-              sys.exit(f"Refusing recovery: {address} state ownership tags do not match.")
-          config = json.load(open(config_path, encoding="utf-8"))
-          tags_data = json.load(open(tags_path, encoding="utf-8")) if tags_path and address != "module.network.aws_security_group.application" else {}
-          if address == "aws_lambda_function.authorizer":
-              actual = config
-              tags = tags_data.get("Tags", {})
-              fields = {"FunctionName": "function_name", "Runtime": "runtime", "Handler": "handler", "Role": "role", "CodeSha256": "code_sha256", "MemorySize": "memory_size", "Timeout": "timeout"}
-              for actual_key, state_key in fields.items():
-                  if actual.get(actual_key) != expected.get(state_key):
-                      sys.exit(f"Refusing recovery: Lambda {actual_key} does not match Terraform state.")
-              expected_env = (expected.get("environment") or [{}])[0].get("variables", {})
-              if actual.get("Environment", {}).get("Variables", {}) != expected_env:
-                  sys.exit("Refusing recovery: Lambda environment does not match Terraform state.")
-              if actual.get("State") != "Active" or actual.get("LastUpdateStatus") != "Successful":
-                  sys.exit("Refusing recovery: Lambda is not fully active and updated.")
-          elif address == "module.database.aws_db_subnet_group.this":
-              groups = config.get("DBSubnetGroups", [])
-              if len(groups) != 1:
-                  sys.exit("Refusing recovery: expected exactly one database subnet group.")
-              actual = groups[0]
-              tags = {item["Key"]: item["Value"] for item in tags_data.get("TagList", [])}
-              if actual.get("DBSubnetGroupName") != expected.get("name") or actual.get("VpcId") != expected.get("vpc_id"):
-                  sys.exit("Refusing recovery: database subnet group identity or VPC does not match Terraform state.")
-              actual_subnets = sorted(item["SubnetIdentifier"] for item in actual.get("Subnets", []))
-              if actual_subnets != sorted(expected.get("subnet_ids", [])):
-                  sys.exit("Refusing recovery: database subnet IDs do not match Terraform state.")
-          else:
-              groups = config.get("SecurityGroups", [])
-              if len(groups) != 1:
-                  sys.exit("Refusing recovery: expected exactly one application security group.")
-              actual = groups[0]
-              tags = {item["Key"]: item["Value"] for item in actual.get("Tags", [])}
-              if actual.get("GroupId") != expected.get("id") or actual.get("GroupName") != expected.get("name") or actual.get("VpcId") != expected.get("vpc_id") or actual.get("Description") != expected.get("description"):
-                  sys.exit("Refusing recovery: application security group identity or VPC does not match Terraform state.")
-              if actual.get("IpPermissions", []) != []:
-                  sys.exit("Refusing recovery: application security group has unexpected ingress rules.")
-              desired = expected.get("egress", [])
-              live = actual.get("IpPermissionsEgress", [])
-              def normalize_state(rule):
-                  return (rule.get("protocol"), None if rule.get("protocol") == "-1" else rule.get("from_port"), None if rule.get("protocol") == "-1" else rule.get("to_port"), tuple(sorted(rule.get("cidr_blocks") or [])), tuple(sorted(rule.get("ipv6_cidr_blocks") or [])), tuple(sorted(rule.get("prefix_list_ids") or [])), tuple(sorted(rule.get("security_groups") or [])))
-              def normalize_live(rule):
-                  groups = [item.get("GroupId", "") for item in rule.get("UserIdGroupPairs", [])]
-                  return (rule.get("IpProtocol"), None if rule.get("IpProtocol") == "-1" else rule.get("FromPort"), None if rule.get("IpProtocol") == "-1" else rule.get("ToPort"), tuple(sorted(item.get("CidrIp", "") for item in rule.get("IpRanges", []))), tuple(sorted(item.get("CidrIpv6", "") for item in rule.get("Ipv6Ranges", []))), tuple(sorted(item.get("PrefixListId", "") for item in rule.get("PrefixListIds", []))), tuple(sorted(groups)))
-              if sorted(normalize_state(x) for x in desired) != sorted(normalize_live(x) for x in live):
-                  sys.exit("Refusing recovery: application security group egress rules differ from Terraform state.")
-          if tags != state_tags:
-              sys.exit(f"Refusing recovery: live ownership/configuration tags for {address} differ from Terraform state.")
-          print(f"Verified exact identity, configuration, and ownership of tainted {address}.")
-          PY
-            trap - RETURN
-            rm -f "$config_file" "$tags_file"
-          }
-          while IFS= read -r address; do
-            case "$address" in
-              aws_ssm_parameter.application_secrets)
-                verify_parameter '/ras-backend/dev/application-secrets' "$EXPECTED_APP_SECRETS"
-                ;;
-              module.database.aws_ssm_parameter.master_password)
-                verify_parameter '/ras-backend/dev/database-master-password' "$EXPECTED_DATABASE_PASSWORD"
-                ;;
-              aws_lambda_function.authorizer|module.database.aws_db_subnet_group.this|module.network.aws_security_group.application)
-                verify_tainted_resource "$address"
-                ;;
-              *) echo "Refusing unexpected tainted address: $address" >&2; exit 1 ;;
-            esac
-            terraform untaint "$address"
-          done < "$tainted_file"
-          rm -f "$state_file" "$tainted_file"
-          trap - EXIT
-      - name: Terraform validate and create authoritative plan
-        working-directory: infra/terraform/dev
-        run: |
-          set -euo pipefail
           terraform validate -no-color
-          terraform plan -input=false -no-color -out="$RUNNER_TEMP/ras-dev.tfplan"
-          terraform show -json "$RUNNER_TEMP/ras-dev.tfplan" > "$RUNNER_TEMP/ras-dev-plan.json"
-          python - "$RUNNER_TEMP/ras-dev-plan.json" <<'PY'
-          import json, sys
-          plan = json.load(open(sys.argv[1], encoding="utf-8"))
-          changes = plan.get("resource_changes", [])
-          bad = []
-          for item in changes:
-              actions = item.get("change", {}).get("actions", [])
-              if actions not in (["create"], ["no-op"]):
-                  bad.append((item.get("address", "?"), actions))
-          if bad:
-              for address, actions in bad:
-                  print(f"Unsafe planned change {address}: {actions}", file=sys.stderr)
-              sys.exit("Deployment plan may only create isolated new resources; updates/deletes/replacements are rejected.")
-          print(f"Plan safety PASS: {len(changes)} creates, no updates, deletes, or replacements.")
-          PY
-      - name: Apply the reviewed safe Terraform plan
-        working-directory: infra/terraform/dev
-        run: terraform apply -input=false -auto-approve "$RUNNER_TEMP/ras-dev.tfplan"
-      - name: Read deployment outputs
+          terraform state list > "$RUNNER_TEMP/ras-state-list.txt"
+          test -s "$RUNNER_TEMP/ras-state-list.txt" || { echo 'Terraform state is empty; refusing to create infrastructure in this application deployment workflow.' >&2; exit 1; }
+
+      - name: Read outputs from the successful Terraform apply
         id: outputs
         working-directory: infra/terraform/dev
+        shell: bash
         run: |
           set -euo pipefail
-          gateway="$(terraform output -raw api_gateway_base_url)"
+          gateway="$(terraform output -raw github_actions_api_gateway_base_url)"
           instance="$(terraform output -raw application_instance_id)"
           publish_role="$(terraform output -raw github_actions_publish_role_arn)"
           test -n "$gateway" && test -n "$instance" && test -n "$publish_role"
           echo "api_gateway_base_url=$gateway" >> "$GITHUB_OUTPUT"
           echo "instance_id=$instance" >> "$GITHUB_OUTPUT"
           echo "publish_role_arn=$publish_role" >> "$GITHUB_OUTPUT"
-          echo "API gateway output available; EC2 instance id recorded for deployment."
-      - name: Assume the scoped image-publish and SSM deployment role
+
+      - name: Verify existing application EC2 instance is running and RAS-owned
+        env:
+          INSTANCE_ID: ${{ steps.outputs.outputs.instance_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          aws ec2 describe-instances --region "$AWS_REGION" --instance-ids "$INSTANCE_ID" > "$RUNNER_TEMP/ras-instance.json"
+          python - "$RUNNER_TEMP/ras-instance.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          reservations = data.get("Reservations", [])
+          instances = [i for r in reservations for i in r.get("Instances", [])]
+          if len(instances) != 1:
+              sys.exit("Expected exactly one application instance from Terraform output.")
+          instance = instances[0]
+          tags = {x["Key"]: x["Value"] for x in instance.get("Tags", [])}
+          expected = {"Project":"RAS-backend", "DeploymentSession":"ras-dev", "Owner":"RAS-project-owner"}
+          if instance.get("State", {}).get("Name") != "running":
+              sys.exit("Terraform output instance is not running; no infrastructure changes will be attempted.")
+          if any(tags.get(k) != v for k,v in expected.items()):
+              sys.exit("Terraform output instance ownership tags do not match RAS development.")
+          print("Verified existing running RAS application instance and ownership tags.")
+          PY
+
+      - name: Wait for the existing EC2 host to become SSM Online
+        env:
+          INSTANCE_ID: ${{ steps.outputs.outputs.instance_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 60); do
+            status="$(aws ssm describe-instance-information --region "$AWS_REGION" --filters "Key=InstanceIds,Values=$INSTANCE_ID" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)"
+            if [ "$status" = Online ]; then echo 'Existing application host is SSM Online.'; exit 0; fi
+            sleep 10
+          done
+          echo 'Existing application host did not become SSM Online within ten minutes.' >&2
+          exit 1
+
+      - name: Assume the scoped ECR publish and SSM deploy role
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ steps.outputs.outputs.publish_role_arn }}
           aws-region: ${{ vars.AWS_REGION }}
-      - name: Login to ECR
-        uses: aws-actions/amazon-ecr-login@v2
-      - name: Build and publish immutable API and migration images
-        env:
-          AWS_REGION: ${{ vars.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build all eleven immutable images and check local size budget
+        shell: bash
         run: |
           set -euo pipefail
           account_id="$(aws sts get-caller-identity --query Account --output text)"
@@ -490,42 +304,69 @@ jobs:
             'ras-reports-api services/reports-api services/reports-api/Dockerfile'
             'ras-db-migrations . database/Dockerfile'
           )
+          images=()
+          total_bytes=0
           for entry in "${entries[@]}"; do
             read -r repository context dockerfile <<< "$entry"
             image="$registry/$repository:$GITHUB_SHA"
-            docker build --file "$dockerfile" --tag "$image" "$context"
-            docker push "$image"
+            docker build --pull --file "$dockerfile" --tag "$image" "$context"
+            size="$(docker image inspect "$image" --format '{{.Size}}')"
+            total_bytes=$((total_bytes + size))
+            images+=("$image")
+            printf '%s: %s bytes (local image size)\n' "$repository" "$size"
           done
-      - name: Run Goose migrations and deploy APIs through SSM
+          mib=$((total_bytes / 1024 / 1024))
+          echo "Combined local image size: ${mib} MiB"
+          if [ "$total_bytes" -gt $((450 * 1024 * 1024)) ]; then
+            echo 'Refusing publication: combined local image size exceeds the 450 MiB safety budget.' >&2
+            exit 1
+          fi
+          printf '%s\n' "${images[@]}" > "$RUNNER_TEMP/ras-images.txt"
+
+      - name: Publish immutable API and migration images to existing ECR repositories
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r image; do docker push "$image"; done < "$RUNNER_TEMP/ras-images.txt"
+
+      - name: Run Goose migrations and deploy all ten APIs through SSM
         env:
           INSTANCE_ID: ${{ steps.outputs.outputs.instance_id }}
-          AWS_REGION: ${{ vars.AWS_REGION }}
+        shell: bash
         run: |
           set -euo pipefail
           services=(migrate auth-api branch-api attendance-api menu-api central-kitchen-api inventory-api cost-api sales-api transfer-api reports-api)
           for service in "${services[@]}"; do
+            echo "Deploying $service"
             command_id="$(aws ssm send-command --region "$AWS_REGION" --instance-ids "$INSTANCE_ID" --document-name AWS-RunShellScript --parameters "commands=[sudo /usr/local/bin/ras-backend-deploy.sh $service $GITHUB_SHA]" --query 'Command.CommandId' --output text)"
-            for attempt in $(seq 1 60); do
+            status='Pending'
+            for attempt in $(seq 1 90); do
               status="$(aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$command_id" --instance-id "$INSTANCE_ID" --query Status --output text 2>/dev/null || true)"
               case "$status" in
                 Success) break ;;
-                Failed|TimedOut|Cancelled) aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$command_id" --instance-id "$INSTANCE_ID" --query '{Status:Status,Details:StandardErrorContent}' --output json; exit 1 ;;
+                Failed|TimedOut|Cancelled)
+                  aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$command_id" --instance-id "$INSTANCE_ID" --query '{Status:Status,StandardErrorContent:StandardErrorContent}' --output json
+                  exit 1 ;;
               esac
               sleep 5
             done
-            test "${status:-}" = Success || { echo "SSM deployment timed out for $service" >&2; exit 1; }
+            test "$status" = Success || { echo "SSM deployment timed out for $service." >&2; exit 1; }
           done
-      - name: Verify every public health route
+
+      - name: Verify all ten public API health routes and JWT login
         id: health
         env:
           API_GATEWAY_BASE_URL: ${{ steps.outputs.outputs.api_gateway_base_url }}
+          APP_SECRETS_JSON: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p reports
           report=reports/api-health.md
           { echo '# RAS API deployment health'; echo; echo "- Commit: $GITHUB_SHA"; echo "- Gateway: $API_GATEWAY_BASE_URL"; echo; echo '| Route | HTTP | Result |'; echo '|---|---:|---|'; } > "$report"
+          paths=(/health /api/v1/auth/health /api/v1/branches/health /api/v1/attendance/health /api/v1/central-kitchen/health /api/v1/menu/health /api/v1/stock/health /api/v1/sales/health /api/v1/cost/health /api/v1/transfers/health /api/v1/reports/health)
           failed=0
-          for path in /health /api/v1/auth/health /api/v1/branches/health /api/v1/attendance/health /api/v1/central-kitchen/health /api/v1/menu/health /api/v1/stock/health /api/v1/sales/health /api/v1/cost/health /api/v1/transfers/health /api/v1/reports/health; do
+          for path in "${paths[@]}"; do
             code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --retry 12 --retry-delay 5 --max-time 25 "$API_GATEWAY_BASE_URL$path" || true)"
             result=PASS
             if [ "$code" != 200 ]; then result=FAIL; failed=1; fi
@@ -533,33 +374,28 @@ jobs:
           done
           cat "$report"
           test "$failed" -eq 0
-      - name: Verify seeded JWT login and protected route
-        env:
-          API_GATEWAY_BASE_URL: ${{ steps.outputs.outputs.api_gateway_base_url }}
-          APP_SECRETS_JSON: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
-        run: |
-          set -euo pipefail
-          email="$(jq -r '.SEED_CEO_EMAIL' <<< "$APP_SECRETS_JSON")"
-          password="$(jq -r '.SEED_CEO_PASSWORD' <<< "$APP_SECRETS_JSON")"
+          email="$(jq -er '.SEED_CEO_EMAIL' <<< "$APP_SECRETS_JSON")"
+          password="$(jq -er '.SEED_CEO_PASSWORD' <<< "$APP_SECRETS_JSON")"
           payload="$(jq -nc --arg email "$email" --arg password "$password" '{email:$email,password:$password}')"
           login="$(curl --fail --silent --show-error --max-time 30 -H 'content-type: application/json' -d "$payload" "$API_GATEWAY_BASE_URL/api/v1/auth/login")"
-          token="$(jq -r '.access_token // empty' <<< "$login")"
-          test -n "$token" || { echo 'Login response did not include an access token.' >&2; exit 1; }
+          token="$(jq -er '.access_token' <<< "$login")"
           protected_code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 30 -H "Authorization: Bearer $token" "$API_GATEWAY_BASE_URL/api/v1/auth/me")"
-          test "$protected_code" = 200 || { echo "Authenticated /auth/me returned HTTP $protected_code." >&2; exit 1; }
-          echo 'Seeded login and JWT-protected /auth/me both passed.'
-      - name: Upload deployment smoke report
+          test "$protected_code" = 200 || { echo "JWT-protected /auth/me returned HTTP $protected_code." >&2; exit 1; }
+          echo 'Seeded login and JWT-protected /auth/me passed.' | tee -a "$report"
+
+      - name: Upload API deployment report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ras-deployment-health-${{ github.sha }}
           path: reports/api-health.md
           if-no-files-found: ignore
+          retention-days: 30
 
   android-apk:
     name: Test and build Android release APK against deployed API
-    needs: provision-publish-deploy
-    if: ${{ github.ref == 'refs/heads/main' && needs.provision-publish-deploy.result == 'success' && (inputs.run_mode == 'deploy-only' || inputs.run_mode == 'full-deploy') }}
+    needs: publish-migrate-deploy
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.publish-migrate-deploy.result == 'success' && (inputs.run_mode == 'deploy-only' || inputs.run_mode == 'full-deploy') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -567,22 +403,28 @@ jobs:
           repository: NorthstarEngineering/RAS-Mobile-Frontend
           ref: codex/backend-operations-integration
           path: mobile
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      - name: Flutter tests, analysis, and production APK
+
+      - name: Flutter tests, analysis, and release APK
         working-directory: mobile
         env:
-          RAS_API_BASE_URL: ${{ needs.provision-publish-deploy.outputs.api_gateway_base_url }}
+          RAS_API_BASE_URL: ${{ needs.publish-migrate-deploy.outputs.api_gateway_base_url }}
+        shell: bash
         run: |
           set -euo pipefail
+          test -n "$RAS_API_BASE_URL"
           flutter pub get
           flutter test
           flutter analyze --no-pub --no-fatal-infos
           flutter build apk --release --dart-define="RAS_API_BASE_URL=$RAS_API_BASE_URL"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ras-android-${{ github.sha }}
           path: mobile/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+          retention-days: 30
