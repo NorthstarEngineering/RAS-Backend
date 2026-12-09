@@ -275,9 +275,9 @@ resource "aws_iam_role_policy" "github_terraform" {
         Resource = "${local.state_bucket_arn}/ras-backend/dev/terraform.tfstate.tflock"
       },
       {
-        Sid      = "DestroyTaggedProjectNetworking"
-        Effect   = "Allow"
-        Action   = ["ec2:RevokeSecurityGroupIngress", "ec2:DisassociateRouteTable"]
+        Sid    = "DestroyTaggedProjectNetworking"
+        Effect = "Allow"
+        Action = ["ec2:RevokeSecurityGroupIngress", "ec2:DisassociateRouteTable"]
         Resource = [
           "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*",
           "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group-rule/*",
