@@ -91,12 +91,6 @@ resource "aws_instance" "this" {
   vpc_security_group_ids      = [var.application_security_group_id]
   iam_instance_profile        = aws_iam_instance_profile.this.name
   associate_public_ip_address = true
-  root_block_device {
-    volume_size           = 8
-    volume_type           = "gp3"
-    encrypted             = true
-    delete_on_termination = true
-  }
   volume_tags = {
     Project           = "RAS-backend"
     DeploymentSession = "ras-dev"
