@@ -70,6 +70,14 @@ jobs:
         with:
           terraform_version: 1.16.0
           terraform_wrapper: false
+      - name: Initialize Terraform local modules and Linux provider packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra/terraform/dev init -backend=false -input=false
+          terraform -chdir=infra/terraform/dev providers lock -platform=linux_amd64
+          terraform -chdir=infra/terraform/dev init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=infra/terraform/dev validate -no-color
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
@@ -82,6 +90,29 @@ jobs:
           bucket="ras-backend-tfstate-109573999710-${AWS_REGION}"
           aws s3api head-bucket --bucket "$bucket" || { echo 'Deployment state bucket is missing; refusing to infer an empty deployment.' >&2; exit 1; }
           echo "bucket=$bucket" >> "$GITHUB_ENV"
+      - name: Disable RDS deletion protection after ownership verification
+        if: ${{ inputs.operation == 'destroy' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_json="$RUNNER_TEMP/ras-db-before-destroy.json"
+          if aws rds describe-db-instances --region "$AWS_REGION" --db-instance-identifier ras-backend-dev > "$db_json" 2>/dev/null; then
+            db_arn="$(jq -er '.DBInstances[0].DBInstanceArn' "$db_json")"
+            aws rds list-tags-for-resource --region "$AWS_REGION" --resource-name "$db_arn" > "$RUNNER_TEMP/ras-db-tags.json"
+            python - "$RUNNER_TEMP/ras-db-tags.json" <<'PY'
+          import json, sys
+          tags = {item["Key"]: item["Value"] for item in json.load(open(sys.argv[1], encoding="utf-8")).get("TagList", [])}
+          expected = {"Project": "RAS-backend", "DeploymentSession": "ras-dev", "Owner": "RAS-project-owner"}
+          if any(tags.get(key) != value for key, value in expected.items()):
+              sys.exit("RDS ownership tags do not match RAS development; refusing to change deletion protection.")
+          PY
+            if [ "$(jq -r '.DBInstances[0].DeletionProtection' "$db_json")" = true ]; then
+              aws rds modify-db-instance --region "$AWS_REGION" --db-instance-identifier ras-backend-dev --no-deletion-protection --apply-immediately >/dev/null
+              aws rds wait db-instance-available --region "$AWS_REGION" --db-instance-identifier ras-backend-dev
+            fi
+          else
+            echo "RAS development database is already absent."
+          fi
       - name: Load deployment state and create fresh destroy plan
         working-directory: infra/terraform/dev
         run: |
