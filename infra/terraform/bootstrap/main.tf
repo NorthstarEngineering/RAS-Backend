@@ -63,7 +63,7 @@ resource "aws_iam_role_policy" "github_terraform" {
       {
         Sid       = "ReadRegionalDeploymentMetadata"
         Effect    = "Allow"
-        Action    = ["ec2:Describe*", "rds:Describe*", "ecr:DescribeRepositories", "ecr:ListTagsForResource", "lambda:GetFunction", "lambda:GetPolicy", "apigateway:GET", "ssm:DescribeParameters", "ssm:GetParameter"]
+        Action    = ["ec2:Describe*", "rds:Describe*", "ecr:DescribeRepositories", "ecr:ListTagsForResource", "apigateway:GET", "ssm:DescribeParameters", "ssm:GetParameter"]
         Resource  = "*"
         Condition = local.resource_region_condition
       },
@@ -130,6 +130,19 @@ resource "aws_iam_role_policy" "github_terraform" {
         }
       },
       {
+        Sid      = "RevokeEgressOnlyOnTaggedProjectSecurityGroups"
+        Effect   = "Allow"
+        Action   = "ec2:RevokeSecurityGroupEgress"
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"               = var.aws_region
+            "ec2:ResourceTag/Project"           = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
+          }
+        }
+      },
+      {
         Sid       = "CreateTaggedProjectRds"
         Effect    = "Allow"
         Action    = ["rds:CreateDBInstance", "rds:CreateDBSubnetGroup", "rds:AddTagsToResource"]
@@ -146,6 +159,15 @@ resource "aws_iam_role_policy" "github_terraform" {
             "aws:RequestedRegion"     = var.aws_region
             "aws:ResourceTag/Project" = "RAS-backend"
           }
+        }
+      },
+      {
+        Sid      = "ReadTagsOnlyOnProjectDatabaseResources"
+        Effect   = "Allow"
+        Action   = "rds:ListTagsForResource"
+        Resource = [local.db_arn, "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subgrp:ras-backend-private-db"]
+        Condition = {
+          StringEquals = { "aws:RequestedRegion" = var.aws_region }
         }
       },
       {
@@ -202,7 +224,7 @@ resource "aws_iam_role_policy" "github_terraform" {
       {
         Sid       = "ManageProjectLambda"
         Effect    = "Allow"
-        Action    = ["lambda:CreateFunction", "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration", "lambda:AddPermission", "lambda:RemovePermission", "lambda:TagResource", "lambda:UntagResource", "lambda:ListTags"]
+        Action    = ["lambda:CreateFunction", "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration", "lambda:AddPermission", "lambda:RemovePermission", "lambda:TagResource", "lambda:UntagResource", "lambda:ListTags", "lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:GetPolicy", "lambda:ListVersionsByFunction"]
         Resource  = local.lambda_arn
         Condition = local.resource_region_condition
       },
@@ -217,6 +239,15 @@ resource "aws_iam_role_policy" "github_terraform" {
         Effect   = "Allow"
         Action   = ["apigateway:GET", "apigateway:POST", "apigateway:PUT"]
         Resource = "arn:aws:apigateway:${var.aws_region}::/tags/*"
+      },
+      {
+        Sid    = "TagOnlyProjectHttpApiStages"
+        Effect = "Allow"
+        Action = "apigateway:TagResource"
+        Resource = [
+          "arn:aws:apigateway:${var.aws_region}::/apis/*/stages",
+          "arn:aws:apigateway:${var.aws_region}::/apis/*/stages/*",
+        ]
       },
       {
         Sid       = "ManageProjectLambdaLogs"

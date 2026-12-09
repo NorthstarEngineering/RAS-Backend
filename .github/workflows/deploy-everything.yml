@@ -233,7 +233,7 @@ jobs:
             -backend-config="region=$AWS_REGION" \
             -backend-config="encrypt=true" \
             -backend-config="use_lockfile=true"
-      - name: Verify and clear taint only for unchanged deployment secrets
+      - name: Verify and recover only unchanged deployment resources
         working-directory: infra/terraform/dev
         env:
           EXPECTED_APP_SECRETS: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
@@ -249,6 +249,9 @@ jobs:
           allowed = {
               "aws_ssm_parameter.application_secrets",
               "module.database.aws_ssm_parameter.master_password",
+              "aws_lambda_function.authorizer",
+              "module.database.aws_db_subnet_group.this",
+              "module.network.aws_security_group.application",
           }
           state = json.load(open(sys.argv[1], encoding="utf-8"))
           tainted = []
@@ -290,6 +293,117 @@ jobs:
             trap - RETURN
             rm -f "$value_file" "$tags_file"
           }
+          verify_tainted_resource() {
+            local address="$1" config_file tags_file
+            config_file="$(mktemp "$RUNNER_TEMP/ras-resource-config.XXXXXX")"
+            tags_file="$(mktemp "$RUNNER_TEMP/ras-resource-tags.XXXXXX")"
+            trap 'rm -f "$config_file" "$tags_file"' RETURN
+            case "$address" in
+              aws_lambda_function.authorizer)
+                local function_arn
+                function_arn="arn:aws:lambda:${AWS_REGION}:$(aws sts get-caller-identity --query Account --output text):function:ras-backend-dev-jwt-authorizer"
+                aws lambda get-function-configuration --region "$AWS_REGION" --function-name ras-backend-dev-jwt-authorizer > "$config_file"
+                aws lambda list-tags --region "$AWS_REGION" --resource "$function_arn" > "$tags_file"
+                ;;
+              module.database.aws_db_subnet_group.this)
+                local subnet_group_arn
+                aws rds describe-db-subnet-groups --region "$AWS_REGION" --db-subnet-group-name ras-backend-private-db > "$config_file"
+                subnet_group_arn="$(jq -er '.DBSubnetGroups[0].DBSubnetGroupArn' "$config_file")"
+                aws rds list-tags-for-resource --region "$AWS_REGION" --resource-name "$subnet_group_arn" > "$tags_file"
+                ;;
+              module.network.aws_security_group.application)
+                local security_group_id
+                security_group_id="$(python - "$state_file" "$address" <<'PY'
+          import json, sys
+          state = json.load(open(sys.argv[1], encoding="utf-8"))
+          for resource in state.get("resources", []):
+              address = ".".join(part for part in (resource.get("module", ""), resource["type"], resource["name"]) if part)
+              if address == sys.argv[2]:
+                  instances = resource.get("instances", [])
+                  if len(instances) != 1 or instances[0].get("status") != "tainted":
+                      sys.exit("Security group state is not the expected single tainted instance.")
+                  print(instances[0].get("attributes", {}).get("id", ""))
+                  break
+          else:
+              sys.exit("Security group is missing from the Terraform state.")
+          PY
+          )"
+                test -n "$security_group_id" || { echo 'Could not identify the tainted security group from Terraform state.' >&2; return 1; }
+                aws ec2 describe-security-groups --region "$AWS_REGION" --group-ids "$security_group_id" > "$config_file"
+                ;;
+              *) echo "Refusing resource verification for unexpected address: $address" >&2; return 1 ;;
+            esac
+            python - "$state_file" "$address" "$config_file" "$tags_file" <<'PY'
+          import json, sys
+          state = json.load(open(sys.argv[1], encoding="utf-8"))
+          address, config_path, tags_path = sys.argv[2:]
+          resource = None
+          for item in state.get("resources", []):
+              current = ".".join(part for part in (item.get("module", ""), item["type"], item["name"]) if part)
+              if current == address:
+                  resource = item
+                  break
+          if resource is None or len(resource.get("instances", [])) != 1:
+              sys.exit(f"Refusing recovery: {address} is not one exact Terraform instance.")
+          instance = resource["instances"][0]
+          if instance.get("status") != "tainted":
+              sys.exit(f"Refusing recovery: {address} is not marked tainted.")
+          expected = instance.get("attributes", {})
+          state_tags = expected.get("tags_all") or expected.get("tags") or {}
+          required = {"Project": "RAS-backend", "DeploymentSession": "ras-dev", "Owner": "RAS-project-owner"}
+          if any(state_tags.get(k) != v for k, v in required.items()):
+              sys.exit(f"Refusing recovery: {address} state ownership tags do not match.")
+          config = json.load(open(config_path, encoding="utf-8"))
+          tags_data = json.load(open(tags_path, encoding="utf-8")) if tags_path and address != "module.network.aws_security_group.application" else {}
+          if address == "aws_lambda_function.authorizer":
+              actual = config
+              tags = tags_data.get("Tags", {})
+              fields = {"FunctionName": "function_name", "Runtime": "runtime", "Handler": "handler", "Role": "role", "CodeSha256": "code_sha256", "MemorySize": "memory_size", "Timeout": "timeout"}
+              for actual_key, state_key in fields.items():
+                  if actual.get(actual_key) != expected.get(state_key):
+                      sys.exit(f"Refusing recovery: Lambda {actual_key} does not match Terraform state.")
+              expected_env = (expected.get("environment") or [{}])[0].get("variables", {})
+              if actual.get("Environment", {}).get("Variables", {}) != expected_env:
+                  sys.exit("Refusing recovery: Lambda environment does not match Terraform state.")
+              if actual.get("State") != "Active" or actual.get("LastUpdateStatus") != "Successful":
+                  sys.exit("Refusing recovery: Lambda is not fully active and updated.")
+          elif address == "module.database.aws_db_subnet_group.this":
+              groups = config.get("DBSubnetGroups", [])
+              if len(groups) != 1:
+                  sys.exit("Refusing recovery: expected exactly one database subnet group.")
+              actual = groups[0]
+              tags = {item["Key"]: item["Value"] for item in tags_data.get("TagList", [])}
+              if actual.get("DBSubnetGroupName") != expected.get("name") or actual.get("VpcId") != expected.get("vpc_id"):
+                  sys.exit("Refusing recovery: database subnet group identity or VPC does not match Terraform state.")
+              actual_subnets = sorted(item["SubnetIdentifier"] for item in actual.get("Subnets", []))
+              if actual_subnets != sorted(expected.get("subnet_ids", [])):
+                  sys.exit("Refusing recovery: database subnet IDs do not match Terraform state.")
+          else:
+              groups = config.get("SecurityGroups", [])
+              if len(groups) != 1:
+                  sys.exit("Refusing recovery: expected exactly one application security group.")
+              actual = groups[0]
+              tags = {item["Key"]: item["Value"] for item in actual.get("Tags", [])}
+              if actual.get("GroupId") != expected.get("id") or actual.get("GroupName") != expected.get("name") or actual.get("VpcId") != expected.get("vpc_id") or actual.get("Description") != expected.get("description"):
+                  sys.exit("Refusing recovery: application security group identity or VPC does not match Terraform state.")
+              if actual.get("IpPermissions", []) != []:
+                  sys.exit("Refusing recovery: application security group has unexpected ingress rules.")
+              desired = expected.get("egress", [])
+              live = actual.get("IpPermissionsEgress", [])
+              def normalize_state(rule):
+                  return (rule.get("protocol"), None if rule.get("protocol") == "-1" else rule.get("from_port"), None if rule.get("protocol") == "-1" else rule.get("to_port"), tuple(sorted(rule.get("cidr_blocks") or [])), tuple(sorted(rule.get("ipv6_cidr_blocks") or [])), tuple(sorted(rule.get("prefix_list_ids") or [])), tuple(sorted(rule.get("security_groups") or [])))
+              def normalize_live(rule):
+                  groups = [item.get("GroupId", "") for item in rule.get("UserIdGroupPairs", [])]
+                  return (rule.get("IpProtocol"), None if rule.get("IpProtocol") == "-1" else rule.get("FromPort"), None if rule.get("IpProtocol") == "-1" else rule.get("ToPort"), tuple(sorted(item.get("CidrIp", "") for item in rule.get("IpRanges", []))), tuple(sorted(item.get("CidrIpv6", "") for item in rule.get("Ipv6Ranges", []))), tuple(sorted(item.get("PrefixListId", "") for item in rule.get("PrefixListIds", []))), tuple(sorted(groups)))
+              if sorted(normalize_state(x) for x in desired) != sorted(normalize_live(x) for x in live):
+                  sys.exit("Refusing recovery: application security group egress rules differ from Terraform state.")
+          if tags != state_tags:
+              sys.exit(f"Refusing recovery: live ownership/configuration tags for {address} differ from Terraform state.")
+          print(f"Verified exact identity, configuration, and ownership of tainted {address}.")
+          PY
+            trap - RETURN
+            rm -f "$config_file" "$tags_file"
+          }
           while IFS= read -r address; do
             case "$address" in
               aws_ssm_parameter.application_secrets)
@@ -297,6 +411,9 @@ jobs:
                 ;;
               module.database.aws_ssm_parameter.master_password)
                 verify_parameter '/ras-backend/dev/database-master-password' "$EXPECTED_DATABASE_PASSWORD"
+                ;;
+              aws_lambda_function.authorizer|module.database.aws_db_subnet_group.this|module.network.aws_security_group.application)
+                verify_tainted_resource "$address"
                 ;;
               *) echo "Refusing unexpected tainted address: $address" >&2; exit 1 ;;
             esac
