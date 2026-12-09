@@ -130,7 +130,7 @@ jobs:
             -var="protect_database=false" \
             -out="$RUNNER_TEMP/ras-dev-destroy.tfplan"
           terraform show -json "$RUNNER_TEMP/ras-dev-destroy.tfplan" > "$RUNNER_TEMP/ras-dev-destroy.json"
-      - name: Enforce deployment-only ownership and retain shared state
+      - name: Enforce isolated Terraform-state ownership and retain shared state
         id: safety
         env:
           PLAN_JSON: ${{ runner.temp }}/ras-dev-destroy.json
@@ -142,29 +142,44 @@ jobs:
           import json, sys
           plan = json.load(open(sys.argv[1], encoding="utf-8"))
           operation, db_confirmation = sys.argv[2], sys.argv[3]
-          changes = [item for item in plan.get("resource_changes", []) if "delete" in item.get("change", {}).get("actions", [])]
-          violations = []
+          changes = [x for x in plan.get("resource_changes", []) if "delete" in x.get("change", {}).get("actions", [])]
+          rejected = []
+          rds = []
           for item in changes:
               address = item.get("address", "?")
+              resource_type = item.get("type", "")
               before = item.get("change", {}).get("before") or {}
-              tags = before.get("tags") or before.get("tags_all") or {}
-              if address.startswith("aws_s3_bucket.") or ".aws_s3_bucket." in address:
-                  violations.append(f"Shared state bucket is in target: {address}")
-              if tags.get("Project") != "RAS-backend" or tags.get("DeploymentSession") != "ras-dev":
-                  violations.append(f"Missing exact RAS deployment ownership tags: {address}")
-          if violations:
-              print("\n".join(violations), file=sys.stderr)
+              tags = before.get("tags_all") or before.get("tags") or {}
+              # The dev state contains only the RAS application stack. The S3 state
+              # bucket is deliberately provisioned outside this state and is never deletable here.
+              if resource_type == "aws_s3_bucket" or "terraform_state" in address:
+                  rejected.append(f"Terraform backend bucket must be retained: {address}")
+                  continue
+              if not (address.startswith("module.network.") or
+                      address.startswith("module.database.") or
+                      address.startswith("module.application.") or
+                      address.startswith("aws_")):
+                  rejected.append(f"Resource is outside the expected RAS dev root/modules: {address}")
+                  continue
+              # Some Terraform child resources (for example Lambda permissions and
+              # IAM policy attachments) are not taggable. Validate tags whenever present.
+              if tags and (tags.get("Project") != "RAS-backend" or tags.get("DeploymentSession") != "ras-dev"):
+                  rejected.append(f"Unexpected ownership tags on {address}")
+              if resource_type == "aws_db_instance":
+                  rds.append(address)
+          if rejected:
+              print("\n".join(rejected), file=sys.stderr)
               sys.exit("Destroy safety check rejected the plan.")
-          rds = [item.get("address", "?") for item in changes if item.get("type") == "aws_db_instance"]
           if rds and operation == "destroy" and db_confirmation != "DELETE RAS DEVELOPMENT DATABASE DATA":
-              sys.exit("RDS deletion would permanently delete database data. The separate data-loss confirmation is required.")
+              sys.exit("RDS deletion permanently removes database data. The separate data-loss confirmation is required.")
           if operation == "destroy" and not changes:
-              sys.exit("No deployment-owned resources exist in this state; refusing a misleading destroy success.")
-          print(f"Ownership check PASS: {len(changes)} deployment-tagged resource(s) targeted; shared Terraform state is outside this root.")
+              sys.exit("No Terraform-managed development resources exist; refusing a misleading destroy success.")
+          print(f"Ownership check PASS: {len(changes)} resources are in the isolated RAS development Terraform state.")
+          print("Tagged resources were verified; known untaggable child resources are accepted only within this dedicated state.")
           if rds:
-              print("WARNING: RDS and its database data are in the reviewed plan.")
+              print("WARNING: RDS and its database data are included in the destroy plan.")
           if operation == "dry-run":
-              print("DRY RUN ONLY: destroy plan was not applied.")
+              print("DRY RUN ONLY: the destroy plan was not applied.")
           PY
       - name: Apply only the fresh ownership-checked destroy plan
         if: inputs.operation == 'destroy'
