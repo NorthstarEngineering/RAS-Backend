@@ -1,0 +1,14 @@
+existingSecret: ras-local-secrets
+bootstrapConfigMap: ras-db-bootstrap
+postgresImage: postgres:16-alpine
+migrationImage: ras-db-migrations:local
+database: restaurant_db
+host: postgres
+port: 5432
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

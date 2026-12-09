@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ras-cloud-postgres
+description: Single shared PostgreSQL instance for private cloud kubeadm deployment; metered persistent storage
+type: application
+version: 0.1.0
+appVersion: "16"

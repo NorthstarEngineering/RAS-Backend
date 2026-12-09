@@ -1,0 +1,26 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ras-api-ingress
+  labels:
+    app.kubernetes.io/name: ras-api-ingress
+    app.kubernetes.io/part-of: ras-cloud
+spec:
+  ingressClassName: {{ .Values.ingress.ingressClassName | quote }}
+  rules:
+{{- range .Values.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+{{- range .paths }}
+          - path: {{ .path | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .service | quote }}
+                port:
+                  number: {{ .port }}
+{{- end }}
+{{- end }}
+{{- end }}

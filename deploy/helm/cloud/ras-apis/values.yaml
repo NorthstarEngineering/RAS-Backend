@@ -1,0 +1,314 @@
+existingSecret: ras-cloud-secrets
+databaseHost: postgres
+databasePort: 5432
+databaseName: restaurant_db
+imageRegistry: REPLACE_ACCOUNT.dkr.ecr.REPLACE_REGION.amazonaws.com
+imageRepositoryPrefix: ras-kubeadm-draft
+imageTag: REPLACE_TAG
+imagePullPolicy: IfNotPresent
+postgresCaSecret: ras-postgres-client-ca
+postgresCaMountPath: /etc/ras-postgres-ca/ca.crt
+ingress:
+  enabled: true
+  ingressClassName: traefik
+  hosts:
+    - host: api.example.com
+      paths:
+        - path: /api/v1/auth
+          service: auth-api
+          port: 9001
+        - path: /api/v1/branches
+          service: branch-api
+          port: 9002
+        - path: /api/v1/attendance
+          service: attendance-api
+          port: 9003
+        - path: /api/v1/employees
+          service: attendance-api
+          port: 9003
+        - path: /api/v1/overtime
+          service: attendance-api
+          port: 9003
+    - host: supply.example.com
+      paths:
+        - path: /
+          service: central-kitchen-supply
+          port: 9004
+    - host: menu.example.com
+      paths:
+        - path: /
+          service: menu-api
+          port: 9005
+    - host: sales.example.com
+      paths:
+        - path: /
+          service: sales-api
+          port: 9006
+    - host: cost.example.com
+      paths:
+        - path: /
+          service: cost-api
+          port: 9007
+    - host: transfers.example.com
+      paths:
+        - path: /
+          service: transfer-api
+          port: 9008
+    - host: reports.example.com
+      paths:
+        - path: /
+          service: reports-api
+          port: 9009
+    - host: inventory.example.com
+      paths:
+        - path: /
+          service: inventory-api
+          port: 9010
+services:
+  - name: auth-api
+    imageName: ras-auth-api
+    port: 9001
+    healthPath: /health
+    env:
+      - name: PORT
+        value: "9001"
+      - name: APP_ENV
+        value: production
+      - name: DB_HOST
+        value: postgres.ras.svc.cluster.local
+      - name: DB_PORT
+        value: "5432"
+      - name: DB_NAME
+        value: restaurant_db
+      - name: DB_SSLMODE
+        value: verify-full
+      - name: DB_USER
+        value: auth_app
+      - name: DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: AUTH_DB_PASSWORD
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: JWT_SECRET
+      - name: SEED_CEO_NAME
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: SEED_CEO_NAME
+      - name: SEED_CEO_EMAIL
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: SEED_CEO_EMAIL
+      - name: SEED_CEO_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: SEED_CEO_PASSWORD
+  - name: branch-api
+    imageName: ras-branch-api
+    port: 9002
+    healthPath: /health
+    env:
+      - name: PORT
+        value: "9002"
+      - name: DB_HOST
+        value: postgres.ras.svc.cluster.local
+      - name: DB_PORT
+        value: "5432"
+      - name: DB_NAME
+        value: restaurant_db
+      - name: DB_SSLMODE
+        value: verify-full
+      - name: DB_USER
+        value: branch_app
+      - name: DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: BRANCH_DB_PASSWORD
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: JWT_SECRET
+  - name: attendance-api
+    imageName: ras-attendance-api
+    port: 9003
+    healthPath: /health
+    env:
+      - name: PORT
+        value: "9003"
+      - name: DB_HOST
+        value: postgres.ras.svc.cluster.local
+      - name: DB_PORT
+        value: "5432"
+      - name: DB_NAME
+        value: restaurant_db
+      - name: DB_SSLMODE
+        value: verify-full
+      - name: DB_USER
+        value: attendance_app
+      - name: DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: ATTENDANCE_DB_PASSWORD
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: JWT_SECRET
+  - name: central-kitchen-supply
+    imageName: ras-central-kitchen-api
+    port: 9004
+    healthPath: /health
+    env:
+      - name: CENTRAL_KITCHEN_DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: CENTRAL_KITCHEN_DB_PASSWORD
+      - name: DATABASE_URL
+        value: "postgres://central_kitchen_app:$(CENTRAL_KITCHEN_DB_PASSWORD)@postgres.ras.svc.cluster.local:5432/restaurant_db?sslmode=verify-full"
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: JWT_SECRET
+  - name: menu-api
+    imageName: ras-menu-api
+    port: 9005
+    healthPath: /health
+    env:
+      - name: PORT
+        value: "9005"
+      - name: DB_HOST
+        value: postgres.ras.svc.cluster.local
+      - name: DB_PORT
+        value: "5432"
+      - name: DB_NAME
+        value: restaurant_db
+      - name: DB_SSLMODE
+        value: verify-full
+      - name: DB_USER
+        value: menu_app
+      - name: DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: MENU_DB_PASSWORD
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: JWT_SECRET
+  - name: sales-api
+    imageName: ras-sales-api
+    port: 9006
+    healthPath: /health
+    env:
+      - name: SALES_DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: SALES_DB_PASSWORD
+      - name: DATABASE_URL
+        value: "postgres://sales_app:$(SALES_DB_PASSWORD)@postgres.ras.svc.cluster.local:5432/restaurant_db?sslmode=verify-full"
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: JWT_SECRET
+  - name: cost-api
+    imageName: ras-cost-api
+    port: 9007
+    healthPath: /health
+    env:
+      - name: COST_DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: COST_DB_PASSWORD
+      - name: DATABASE_URL
+        value: "postgres://cost_app:$(COST_DB_PASSWORD)@postgres.ras.svc.cluster.local:5432/restaurant_db?sslmode=verify-full"
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: JWT_SECRET
+  - name: transfer-api
+    imageName: ras-transfer-api
+    port: 9008
+    healthPath: /healthz
+    env:
+      - name: PORT
+        value: "9008"
+      - name: TRANSFER_DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: TRANSFER_DB_PASSWORD
+      - name: DATABASE_URL
+        value: "postgres://transfer_app:$(TRANSFER_DB_PASSWORD)@postgres.ras.svc.cluster.local:5432/restaurant_db?sslmode=verify-full"
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: JWT_SECRET
+  - name: reports-api
+    imageName: ras-reports-api
+    port: 9009
+    healthPath: /health
+    env:
+      - name: PORT
+        value: "9009"
+      - name: DB_HOST
+        value: postgres.ras.svc.cluster.local
+      - name: DB_PORT
+        value: "5432"
+      - name: DB_NAME
+        value: restaurant_db
+      - name: DB_SSLMODE
+        value: verify-full
+      - name: DB_USER
+        value: reports_app
+      - name: DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: REPORTS_DB_PASSWORD
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: JWT_SECRET
+  - name: inventory-api
+    imageName: ras-inventory-api
+    port: 9010
+    healthPath: /healthz
+    readyPath: /readyz
+    env:
+      - name: INVENTORY_DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: INVENTORY_DB_PASSWORD
+      - name: DATABASE_URL
+        value: "postgres://inventory_app:$(INVENTORY_DB_PASSWORD)@postgres.ras.svc.cluster.local:5432/restaurant_db?sslmode=verify-full"
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-cloud-secrets
+            key: JWT_SECRET
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

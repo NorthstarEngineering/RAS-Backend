@@ -1,0 +1,36 @@
+namespace: ras
+blackboxExporter:
+  service: prometheus-blackbox-exporter
+  namespace: monitoring
+  module: http_2xx
+services:
+  - name: auth-api
+    port: 9001
+    path: /health
+  - name: branch-api
+    port: 9002
+    path: /health
+  - name: attendance-api
+    port: 9003
+    path: /health
+  - name: central-kitchen-supply
+    port: 9004
+    path: /health
+  - name: menu-api
+    port: 9005
+    path: /health
+  - name: sales-api
+    port: 9006
+    path: /health
+  - name: cost-api
+    port: 9007
+    path: /health
+  - name: transfer-api
+    port: 9008
+    path: /healthz
+  - name: reports-api
+    port: 9009
+    path: /health
+  - name: inventory-api
+    port: 9010
+    path: /health

@@ -1,0 +1,616 @@
+---
+- name: Fail closed unless cloud deployment eligibility is verified
+  hosts: localhost
+  gather_facts: false
+  vars:
+    cloud_cost_gate_acknowledged: false
+  tasks:
+    - name: Require verified Free Tier allowances
+      ansible.builtin.assert:
+        that:
+          - cloud_cost_gate_acknowledged | bool
+          - groups.get('bastion', []) | length == 1
+          - groups.get('control_plane', []) | length == 1
+          - groups.get('workers', []) | length >= 1
+        fail_msg: >-
+          FREE TIER GATE: verify resource eligibility and remaining aggregate account
+          allowances. This acknowledgment is only a local interlock and does not prove
+          eligibility or permit usage outside those allowances.
+          Inventory must contain exactly one Bastion, one control plane, and workers.
+
+- name: Prepare bastion and kubeadm nodes
+  hosts: bastion:kube_cluster
+  become: true
+  gather_facts: true
+  vars:
+    kubernetes_minor: "1.37"
+    cloud_cost_gate_acknowledged: false
+    kube_control_plane_endpoint: ""
+    kube_pod_cidr: "10.244.0.0/16"
+    helm_version: "3.16.3"
+    helm_linux_amd64_sha256: ""
+    cilium_chart_version: ""
+    cilium_compatibility_verified: false
+  pre_tasks:
+    - name: Enforce a second fail-closed guard on all target hosts
+      ansible.builtin.assert:
+        that:
+          - cloud_cost_gate_acknowledged | bool
+          - ansible_distribution == "Ubuntu"
+          - ansible_distribution_major_version | int >= 24
+        fail_msg: >-
+          FREE TIER GATE: verify resource eligibility and remaining aggregate allowances.
+          Requires explicit local override,
+          Ubuntu 24.04+ and verified Free Tier coverage for the planned resources.
+  tasks:
+    - name: Install base administration and container packages
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - git
+          - gnupg
+          - jq
+          - containerd
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Ensure containerd config directory exists
+      ansible.builtin.file:
+        path: /etc/containerd
+        state: directory
+        mode: "0755"
+
+    - name: Generate default containerd config only when absent
+      ansible.builtin.shell: "containerd config default > /etc/containerd/config.toml"
+      args:
+        creates: /etc/containerd/config.toml
+      notify: Restart containerd
+
+    - name: Enable systemd cgroups for kubelet compatibility
+      ansible.builtin.replace:
+        path: /etc/containerd/config.toml
+        regexp: 'SystemdCgroup = false'
+        replace: 'SystemdCgroup = true'
+      notify: Restart containerd
+
+    - name: Load Kubernetes networking modules at boot
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/k8s.conf
+        mode: "0644"
+        content: |
+          overlay
+          br_netfilter
+
+    - name: Load required networking modules now
+      ansible.builtin.command: "modprobe {{ item }}"
+      loop:
+        - overlay
+        - br_netfilter
+      changed_when: false
+
+    - name: Configure Kubernetes bridge and forwarding sysctls
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-kubernetes-cri.conf
+        mode: "0644"
+        content: |
+          net.bridge.bridge-nf-call-iptables = 1
+          net.bridge.bridge-nf-call-ip6tables = 1
+          net.ipv4.ip_forward = 1
+      notify: Apply sysctl
+
+    - name: Disable swap for kubelet
+      ansible.builtin.command: swapoff -a
+      when: ansible_swaptotal_mb | int > 0
+      changed_when: false
+
+    - name: Persistently disable swap after reboot
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^(\s*[^#\n]+\s+\S+\s+swap\s+\S+.*)$'
+        replace: '# \1'
+
+    - name: Add official Kubernetes package signing key
+      ansible.builtin.shell: >-
+        install -d -m 0755 /etc/apt/keyrings &&
+        curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ kubernetes_minor }}/deb/Release.key |
+        gpg --dearmor --yes -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+      args:
+        creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+    - name: Configure the official Kubernetes apt repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v{{ kubernetes_minor }}/deb/ /"
+        filename: kubernetes
+        state: present
+
+    - name: Install kubeadm, kubelet, and kubectl
+      ansible.builtin.apt:
+        name:
+          - kubelet
+          - kubeadm
+          - kubectl
+        state: present
+        update_cache: true
+        allow_downgrade: false
+
+    - name: Hold Kubernetes packages at the selected minor version
+      ansible.builtin.dpkg_selections:
+        name: "{{ item }}"
+        selection: hold
+      loop:
+        - kubelet
+        - kubeadm
+        - kubectl
+
+    - name: Enable containerd and kubelet
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop:
+        - containerd
+        - kubelet
+
+  handlers:
+    - name: Restart containerd
+      ansible.builtin.service:
+        name: containerd
+        state: restarted
+
+    - name: Apply sysctl
+      ansible.builtin.command: sysctl --system
+      changed_when: true
+
+- name: Initialize the kubeadm control plane once
+  hosts: control_plane
+  become: true
+  gather_facts: false
+  vars:
+    cloud_cost_gate_acknowledged: false
+    kube_control_plane_endpoint: ""
+    kube_pod_cidr: "10.244.0.0/16"
+    helm_version: "3.16.3"
+    helm_linux_amd64_sha256: ""
+    cilium_chart_version: ""
+    cilium_compatibility_verified: false
+  tasks:
+    - name: Require the cloud gate and an explicit private API endpoint
+      ansible.builtin.assert:
+        that:
+          - cloud_cost_gate_acknowledged | bool
+          - kube_control_plane_endpoint | length > 0
+          - kube_control_plane_endpoint is search(':6443$')
+          - helm_linux_amd64_sha256 | length == 64
+          - cilium_compatibility_verified | bool
+          - cilium_chart_version | length > 0
+        fail_msg: >-
+          FREE TIER GATE: verify actual account/region eligibility and remaining aggregate limits. A private endpoint, reviewed Helm
+          checksum, and verified Cilium/Kubernetes compatibility are required, in
+          in addition to verified Free Tier coverage for the planned resources.
+
+    - name: Initialize kubeadm only when the admin config is absent
+      ansible.builtin.command:
+        argv:
+          - kubeadm
+          - init
+          - --control-plane-endpoint
+          - "{{ kube_control_plane_endpoint }}"
+          - --pod-network-cidr
+          - "{{ kube_pod_cidr }}"
+          - --cri-socket
+          - unix:///run/containerd/containerd.sock
+      args:
+        creates: /etc/kubernetes/admin.conf
+
+    - name: Check whether Helm is already installed on the control plane
+      ansible.builtin.stat:
+        path: /usr/local/bin/helm
+      register: helm_binary
+
+    - name: Download the pinned Helm archive with an operator-verified checksum
+      ansible.builtin.get_url:
+        url: "https://get.helm.sh/helm-v{{ helm_version }}-linux-amd64.tar.gz"
+        dest: /tmp/helm-linux-amd64.tar.gz
+        checksum: "sha256:{{ helm_linux_amd64_sha256 }}"
+        mode: "0600"
+      when: not helm_binary.stat.exists
+
+    - name: Unpack pinned Helm binary on the control plane
+      ansible.builtin.unarchive:
+        src: /tmp/helm-linux-amd64.tar.gz
+        dest: /tmp
+        remote_src: true
+        creates: /tmp/linux-amd64/helm
+      when: not helm_binary.stat.exists
+
+    - name: Install pinned Helm binary
+      ansible.builtin.copy:
+        src: /tmp/linux-amd64/helm
+        dest: /usr/local/bin/helm
+        remote_src: true
+        mode: "0755"
+      when: not helm_binary.stat.exists
+
+    - name: Install Cilium CNI through its pinned Helm chart
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/helm
+          - upgrade
+          - --install
+          - cilium
+          - oci://quay.io/cilium/charts/cilium
+          - --version
+          - "{{ cilium_chart_version }}"
+          - --namespace
+          - kube-system
+          - --set
+          - ipam.mode=kubernetes
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - --wait
+          - --timeout
+          - 10m
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: cilium_install
+      changed_when: "'has been upgraded' in cilium_install.stdout or 'has been installed' in cilium_install.stdout"
+
+    - name: Wait for Cilium CNI to become available before joining workers
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - -n
+          - kube-system
+          - rollout
+          - status
+          - daemonset/cilium
+          - --timeout=5m
+      changed_when: false
+
+- name: Join worker nodes to the kubeadm cluster without logging join credentials
+  hosts: workers
+  become: true
+  gather_facts: false
+  vars:
+    cloud_cost_gate_acknowledged: false
+  tasks:
+    - name: Enforce gate before joining any worker
+      ansible.builtin.assert:
+        that: cloud_cost_gate_acknowledged | bool
+        fail_msg: "FREE TIER GATE: verify resource eligibility and remaining aggregate allowances before running."
+
+    - name: Check whether this worker already joined
+      ansible.builtin.stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: worker_kubelet_config
+
+    - name: Create a short-lived join command on the control plane
+      ansible.builtin.command:
+        argv:
+          - kubeadm
+          - token
+          - create
+          - --ttl
+          - 15m
+          - --print-join-command
+      delegate_to: "{{ groups['control_plane'][0] }}"
+      register: kubeadm_join_command
+      changed_when: true
+      no_log: true
+      when: not worker_kubelet_config.stat.exists
+
+    - name: Join this worker with the short-lived token
+      ansible.builtin.command:
+        argv: "{{ kubeadm_join_command.stdout.split() + ['--cri-socket', 'unix:///run/containerd/containerd.sock'] }}"
+      when: not worker_kubelet_config.stat.exists
+      no_log: true
+
+- name: Install private Argo CD after the cluster network and worker nodes are ready
+  hosts: control_plane
+  become: true
+  gather_facts: false
+  vars:
+    cloud_cost_gate_acknowledged: false
+    argocd_bootstrap_enabled: false
+    git_repository_url: "https://github.com/NorthstarEngineering/RAS-Backend.git"
+    git_repository_revision: "main"
+    argocd_repository_secret_name: "ras-gitops-repository"
+    argocd_repository_secret_required: false
+    helm_version: "3.16.3"
+    helm_linux_amd64_sha256: ""
+  tasks:
+    - name: Require the Free Tier interlock and an installed cluster
+      ansible.builtin.assert:
+        that:
+          - cloud_cost_gate_acknowledged | bool
+          - helm_linux_amd64_sha256 | length == 64
+        fail_msg: "FREE TIER GATE: verify resource eligibility and remaining aggregate allowances before running."
+
+    - name: Create protected configuration directory
+      ansible.builtin.file:
+        path: /etc/ras
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Copy private Argo CD values without secrets to control plane
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../deploy/helm/cloud/argocd/values.yaml"
+        dest: /etc/ras/argocd-values.yaml
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Add the official Argo Helm repository
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/helm
+          - repo
+          - add
+          - argo
+          - https://argoproj.github.io/argo-helm
+          - --force-update
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      changed_when: false
+
+    - name: Update the Argo Helm repository index
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/helm
+          - repo
+          - update
+          - argo
+      changed_when: false
+
+    - name: Install Argo CD with private ClusterIP services
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/helm
+          - upgrade
+          - --install
+          - argocd
+          - argo/argo-cd
+          - --version
+          - "10.20.4"
+          - --namespace
+          - argocd
+          - --create-namespace
+          - --values
+          - /etc/ras/argocd-values.yaml
+          - --wait
+          - --timeout
+          - 10m
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: argocd_install
+      changed_when: "'has been upgraded' in argocd_install.stdout or 'has been installed' in argocd_install.stdout"
+
+    - name: Require explicit opt-in, verified allowance, and non-placeholder repository URL
+      ansible.builtin.assert:
+        that:
+          - cloud_cost_gate_acknowledged | bool
+          - git_repository_url is match('^https://')
+          - "'REPLACE_WITH' not in git_repository_url"
+          - git_repository_url | length > 16
+          - git_repository_revision | length > 0
+        fail_msg: >-
+          FREE TIER GATE: verify all synced resources fit remaining allowances. Root Application sync can
+          consume metered cluster compute/storage. Enable it only after verified account and regional
+          Free Tier allowances and a real HTTPS Git repository URL.
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Read an optional private-repository Secret in memory for shape validation
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - -n
+          - argocd
+          - get
+          - secret
+          - "{{ argocd_repository_secret_name }}"
+          - -o
+          - json
+      register: argocd_repository_secret_json
+      changed_when: false
+      no_log: true
+      when: argocd_bootstrap_enabled | bool and argocd_repository_secret_required | bool
+
+    - name: Validate optional private repository Secret fields without outputting credentials
+      ansible.builtin.command:
+        argv:
+          - jq
+          - -e
+          - '(.data.type == "Z2l0") and (.data.url != "") and (.data.username != "") and (.data.password != "")'
+      args:
+        stdin: "{{ argocd_repository_secret_json.stdout }}"
+      register: argocd_repository_secret_shape
+      changed_when: false
+      no_log: true
+      when: argocd_bootstrap_enabled | bool and argocd_repository_secret_required | bool
+
+    - name: Require a usable Secret only for private Git repositories
+      ansible.builtin.assert:
+        that:
+          - argocd_repository_secret_shape.rc == 0
+        fail_msg: >-
+          External Argo repository Secret must contain type=git, url, username,
+          and password. Its credential values are not printed or copied here.
+      no_log: true
+      when: argocd_bootstrap_enabled | bool and argocd_repository_secret_required | bool
+
+    - name: Read only the URL field from an optional private repository Secret
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - -n
+          - argocd
+          - get
+          - secret
+          - "{{ argocd_repository_secret_name }}"
+          - -o
+          - jsonpath={.data.url}
+      register: argocd_repository_secret_url_b64
+      changed_when: false
+      no_log: true
+      when: argocd_bootstrap_enabled | bool and argocd_repository_secret_required | bool
+
+    - name: Require an optional private repository Secret URL to match the source URL
+      ansible.builtin.assert:
+        that:
+          - argocd_repository_secret_url_b64.stdout | b64decode == git_repository_url
+        fail_msg: >-
+          The external repository Secret is missing or its URL does not exactly
+          match git_repository_url; no Argo root Application will be applied.
+      no_log: true
+      when: argocd_bootstrap_enabled | bool and argocd_repository_secret_required | bool
+
+    - name: Copy the root Application template without credentials
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../deploy/helm/cloud/argocd/application.yaml"
+        dest: /etc/ras/argocd-root-application.yaml
+        owner: root
+        group: root
+        mode: "0600"
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Replace repository URL in the root and child Helm values
+      ansible.builtin.replace:
+        path: /etc/ras/argocd-root-application.yaml
+        regexp: 'https://github.com/NorthstarEngineering/RAS-Backend\.git'
+        replace: "{{ git_repository_url | to_json }}"
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Set the requested revision for the root and child Applications
+      ansible.builtin.replace:
+        path: /etc/ras/argocd-root-application.yaml
+        regexp: 'targetRevision: main'
+        replace: "targetRevision: {{ git_repository_revision | to_json }}"
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Apply the Argo root Application only after its external credential is verified
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - apply
+          - -f
+          - /etc/ras/argocd-root-application.yaml
+      register: argocd_root_apply
+      changed_when: "'created' in argocd_root_apply.stdout or 'configured' in argocd_root_apply.stdout"
+      when: argocd_bootstrap_enabled | bool
+
+- name: Install administration tools on the private bastion
+  hosts: bastion
+  become: true
+  gather_facts: false
+  vars:
+    cloud_cost_gate_acknowledged: false
+    helm_version: "3.16.3"
+    helm_linux_amd64_sha256: ""
+    argocd_cli_version: "v3.6.4"
+    argocd_cli_linux_amd64_sha256: ""
+    aws_cli_archive_url: ""
+    aws_cli_archive_sha256: ""
+  tasks:
+    - name: Recheck gate and pinned Helm integrity before installing Bastion tools
+      ansible.builtin.assert:
+        that:
+          - cloud_cost_gate_acknowledged | bool
+          - helm_linux_amd64_sha256 | length == 64
+          - argocd_cli_linux_amd64_sha256 | length == 64
+          - aws_cli_archive_url | length > 0
+          - aws_cli_archive_sha256 | length == 64
+        fail_msg: "FREE TIER GATE: verify resource eligibility and remaining aggregate allowances before running."
+
+    - name: Check whether Helm is already installed on the Bastion
+      ansible.builtin.stat:
+        path: /usr/local/bin/helm
+      register: bastion_helm
+
+    - name: Download pinned Helm archive with checksum verification
+      ansible.builtin.get_url:
+        url: "https://get.helm.sh/helm-v{{ helm_version }}-linux-amd64.tar.gz"
+        dest: /tmp/helm-linux-amd64.tar.gz
+        checksum: "sha256:{{ helm_linux_amd64_sha256 }}"
+        mode: "0600"
+      when: not bastion_helm.stat.exists
+
+    - name: Unpack Helm on the Bastion
+      ansible.builtin.unarchive:
+        src: /tmp/helm-linux-amd64.tar.gz
+        dest: /tmp
+        remote_src: true
+        creates: /tmp/linux-amd64/helm
+      when: not bastion_helm.stat.exists
+
+    - name: Install Helm on the Bastion
+      ansible.builtin.copy:
+        src: /tmp/linux-amd64/helm
+        dest: /usr/local/bin/helm
+        remote_src: true
+        mode: "0755"
+      when: not bastion_helm.stat.exists
+
+    - name: Install the pinned Argo CD CLI with SHA-256 verification
+      ansible.builtin.get_url:
+        url: "https://github.com/argoproj/argo-cd/releases/download/{{ argocd_cli_version }}/argocd-linux-amd64"
+        dest: /usr/local/bin/argocd
+        checksum: "sha256:{{ argocd_cli_linux_amd64_sha256 }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install PostgreSQL client and AWS CLI package prerequisites
+      ansible.builtin.apt:
+        name:
+          - ansible-core
+          - postgresql-client
+          - unzip
+          - python3-pip
+        state: present
+        update_cache: true
+
+    - name: Check whether AWS CLI is already installed
+      ansible.builtin.stat:
+        path: /usr/local/bin/aws
+      register: aws_cli_binary
+
+    - name: Download a pinned AWS CLI archive with SHA-256 verification
+      ansible.builtin.get_url:
+        url: "{{ aws_cli_archive_url }}"
+        dest: /tmp/awscliv2.zip
+        checksum: "sha256:{{ aws_cli_archive_sha256 }}"
+        mode: "0600"
+      when: not aws_cli_binary.stat.exists
+
+    - name: Unpack the pinned AWS CLI archive
+      ansible.builtin.unarchive:
+        src: /tmp/awscliv2.zip
+        dest: /tmp
+        remote_src: true
+        creates: /tmp/aws/install
+      when: not aws_cli_binary.stat.exists
+
+    - name: Install the verified AWS CLI
+      ansible.builtin.command:
+        argv:
+          - /tmp/aws/install
+          - --update
+      when: not aws_cli_binary.stat.exists
+
+    - name: Remove the downloaded AWS CLI archive
+      ansible.builtin.file:
+        path: /tmp/awscliv2.zip
+        state: absent
+

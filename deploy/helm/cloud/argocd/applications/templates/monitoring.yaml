@@ -1,0 +1,72 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ras-cloud-monitoring
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  project: default
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    targetRevision: 94.5.0
+    helm:
+      releaseName: kube-prometheus-stack
+      values: |
+        grafana:
+          service:
+            type: ClusterIP
+          ingress:
+            enabled: false
+          persistence:
+            enabled: true
+            storageClassName: gp3-encrypted-retain
+            size: 5Gi
+        prometheus:
+          service:
+            type: ClusterIP
+          ingress:
+            enabled: false
+          prometheusSpec:
+            retention: 7d
+            storageSpec:
+              volumeClaimTemplate:
+                spec:
+                  storageClassName: gp3-encrypted-retain
+                  accessModes: [ReadWriteOnce]
+                  resources:
+                    requests:
+                      storage: 20Gi
+        alertmanager:
+          enabled: true
+          service:
+            type: ClusterIP
+          ingress:
+            enabled: false
+          config:
+            global:
+              resolve_timeout: 5m
+            route:
+              receiver: ras-webhook
+              group_by: [namespace, alertname]
+              group_wait: 30s
+              group_interval: 5m
+              repeat_interval: 12h
+            receivers:
+              - name: ras-webhook
+                webhook_configs:
+                  - url_file: /etc/alertmanager/secrets/ras-alertmanager-webhook/webhook_url
+                    send_resolved: true
+          alertmanagerSpec:
+            secrets:
+              - ras-alertmanager-webhook
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

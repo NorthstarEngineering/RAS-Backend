@@ -1,0 +1,12 @@
+# RDS PostgreSQL Free Tier eligibility — account recheck
+
+- Agent: `/root/rds_free_tier_verify`
+- Task: Read-only verification of account-specific RDS PostgreSQL eligibility and alternatives for the RAS deployment.
+- Timestamp: 2026-12-07T16:54:34+02:00
+- Files inspected: `AGENTS.md`, `docs/PROJECT_CHECKLIST.md`, `docs/AI_SHARED_LOG.md`, `docs/aws-free-tier-audit.md`, `docs/aws-kubeadm-cost-gate.md`.
+- Actions/commands: `aws freetier get-account-plan-state --region us-east-1`; `aws freetier get-free-tier-usage --region us-east-1`; filtered RDS usage rows; `aws rds describe-db-instances --region eu-west-3`; `aws rds describe-db-snapshots --region eu-west-3`; researched current AWS official RDS, RDS Free Tier, RDS FAQ, and Free Tier plan documentation.
+- Result: **RDS PostgreSQL cannot be certified within this account's applicable Free Tier allowance without credits.** The account was created 2026-07-31, is FREE/ACTIVE until 2027-02-02, and has finite credits. There is no RDS Free Tier usage row; no RDS instances or snapshots were returned in eu-west-3. Missing usage rows alone are not proof of ineligibility. Official AWS RDS FAQ states legacy 750-hour Single-AZ micro/20GB storage/20GB backup applies only to accounts signed up before July 15, 2025. For later accounts, RDS access is credit-backed (up to $100 signup plus up to $100 additional credits), not a verified standalone RDS instance-hour allowance. Official RDS Free Tier page describes `db.t3.micro`/`db.t4g.micro` for PostgreSQL on the Free plan, but explicitly says to use credits to access those features; those are instance-type/plan access, not a no-credit usage quota. RDS PostgreSQL has no alternative engine/config that removes the need for an account-covered RDS allowance while meeting the user's mandatory RDS requirement.
+- Sources: https://aws.amazon.com/rds/faqs/ ; https://aws.amazon.com/rds/free/ ; https://aws.amazon.com/rds/pricing/ ; https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier.html .
+- Error/problem: The RDS portion cannot proceed without consuming finite credits or unverified chargeable usage. The full architecture separately also requires EC2 instance-hours, which current account evidence does not verify without credits.
+- Resolution/next action: No RDS resource, Terraform plan, or AWS mutation was created. Report to parent: both EC2 and newly required RDS are blockers under current policy; deployment must not proceed.
+- Files changed: `docs/agent-logs/rds_free_tier_verify-rds-account-eligibility.md` only.

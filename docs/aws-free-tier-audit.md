@@ -1,0 +1,121 @@
+# AWS Free Tier account audit and cleanup review
+
+**Audit time:** 2026-12-06 initial inventory; account Free Tier refresh 2026-12-07T11:39:14+02:00 (Africa/Cairo).
+**Mode:** Read-only. No AWS resources were created, changed, stopped, deleted, deployed, or published.
+**Current decision:** Preserve every pre-existing audited resource. Continue Free Tier eligibility and remaining-allowance investigation; normal charges covered by a verified applicable allowance are acceptable. Promotional credits are not an allowance. Any AWS mutation still requires exact-operation approval.
+
+## Account plan and actual Free Tier evidence
+
+- Refreshed read-only `aws freetier get-account-plan-state --region us-east-1` on 2026-12-07T11:39:14+02:00: account plan `FREE`, status `ACTIVE`, remaining plan credits `$98.701737`, expiry `2027-02-02T15:16:41.098Z`. The credit balance is informational only; do not use credits to pay usage outside verified Free Tier allowances.
+- Refreshed `aws freetier get-free-tier-usage --region us-east-1` returned Always Free offers for Glue, SQS, CloudWatch storage/ingestion, and KMS. Forecasts: Glue 310/1,000,000 requests; SQS 4.43/1,000,000 requests; CloudWatch storage 0.0064/5 GB-Mo; CloudWatch ingestion 0.0309/5 GB; KMS 4.43/20,000 requests. The API returned no offer rows for EC2, EBS, ECR, ELB, or RDS; account-specific eligibility/remaining allowance for these services remains unverified, not disproven.
+- AWS documentation says Free Tier offers depend on the plan: Free account plan users have Always Free offers, while Paid plan users may also have short-term trials; usage beyond limits may consume Free Tier credits. This account is on the Free plan. Service offers that rely on credits do not satisfy the project's no-promotional-credit rule. Check the current [AWS Free Tier plan and offers](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier.html), [plan comparison](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html), [usage tracking](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/tracking-free-tier-usage.html), and account-specific offer details before selecting resources.
+- Cost Explorer queries for November and December returned estimated current-period values, including fractional ELB/ECR/EC2-Other entries that do not reconcile to the active load balancer's public list-rate floor. Cost Explorer is delayed/estimated here and cannot alone certify remaining Free Tier usage. Obtain the billing console/CUR reconciliation before asserting actual spend.
+
+## Inventory coverage
+
+- `aws ec2 describe-regions --all-regions` reported **17 enabled regions**.
+- Read-only regional service API checks covered EC2 instance states, EBS volumes, public addresses, NAT gateways, VPC endpoints, ALB/classic ELB, ECS/EKS, RDS DB instances, EFS, ElastiCache clusters, OpenSearch domains, ECR repositories, CloudFormation stacks, Lambda functions, CloudWatch log groups, and DynamoDB tables in those 17 regions. No active EC2 instances, EBS volumes, NAT gateways, RDS databases, EKS clusters, EFS filesystems, ElastiCache clusters, OpenSearch domains, or DynamoDB tables were returned by these checks. The confirmed items are listed below.
+- Resource Explorer indexes existed in six regions only (`ap-northeast-3`, `ca-central-1`, `eu-north-1`, `eu-west-1`, `eu-west-3`, `us-east-1`). It found default network/service metadata and 49 indexed resources in `eu-west-3`, 51 in `us-east-1`, and smaller sets in the other indexed regions. Resource Explorer is not a complete account-wide catalogue; its `eu-west-3` index included a stale second EIP that `ec2 describe-addresses` confirmed does not exist.
+- S3 bucket listing and Route 53 hosted zone listing returned none. One S3 Gateway VPC endpoint exists in `eu-west-3`; AWS states Gateway endpoints have no additional charge ([AWS Gateway endpoint pricing](https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html)).
+- This is a broad read-only service sweep, not proof that every AWS service API was inventoried. AWS Config/Resource Explorer is not configured as an all-region aggregator, and billing/CUR line items are not reconciled. Do not delete unlisted resources based on this report.
+
+## Confirmed resources and cost exposure
+
+| Resource | Observed state and dependency | Free Tier / cost finding | Decision |
+|---|---|---|---|
+| ECS cluster `omar` (`eu-west-3`) | ACTIVE; one Fargate service; zero running/pending tasks and no EC2 container instances | ECS service itself has no charge; zero tasks means no current Fargate compute usage observed. | Candidate for cleanup after service removal is approved. |
+| ECS service `omar-app-task-service-52q8ng22` | ACTIVE, `desiredCount=0`, running=0; Fargate; task definition `omar-app-task:1`; attached to target group `omar-app-tg`; owned by CloudFormation stack `ECS-Console-V2-Service-omar-app-task-service-52q8ng22-omar-4bd75a27`. Stack contains only this ECS service. | No task compute currently observed. Task definition/service metadata alone has no compute charge. | Candidate for deletion through its CloudFormation stack, after exact approval. |
+| ALB `omar-app-alb-lb` | ACTIVE, internet-facing; created 2026-11-29; HTTP listener on port 80; two selected subnets; target group `omar-app-tg` has no registered targets. Listener forwards to that group. ALB security group allows TCP/80 from `0.0.0.0/0`; target/EC2 security group accepts TCP/80 only from ALB SG. | No account allowance row was returned. Regional price-list estimate is $0.02646/hour, about **$19.32 per 730-hour month**, plus public IPv4 and LCUs/data transfer. AWS says ELB is billed while active and bills public IPv4 separately. | Active metered resource and publicly exposed empty endpoint; candidate for deletion after exact approval. |
+| ALB public IPv4 `13.39.249.165` / allocation `eipalloc-0b082d9ef77708c21` | `ServiceManaged=alb`, attached to requester-managed ALB ENI `eni-05b97bec1a67a6441`; not attached to an EC2 instance. ALB is in two AZ subnets; load-balancer address fields are dynamically assigned. | Public IPv4 list rate is $0.005/address-hour ($3.65/month per continuously used address). At least the observed address adds about $3.65/month; two AZ public addresses would add $7.30/month. ALB plus two address assumption is about **$26.62/month fixed**, before LCU/data transfer. Exact charged address count should be reconciled to CUR. Sources: [AWS VPC public IPv4 pricing](https://aws.amazon.com/vpc/pricing/), [AWS ELB pricing](https://aws.amazon.com/elasticloadbalancing/pricing/). | Do not issue `release-address`: this address is ALB-managed. Deleting the ALB should release its managed interface/address; verify afterward. |
+| ECR private repository `omar` (`eu-west-3`) | One repository, three image manifests reported; two manifests are about 63 MB each (layer deduplication means actual stored bytes need a storage/CUR check); no lifecycle policy. ECS task definition references it. | ECR offer/remaining account allowance was not present in Free Tier API output. Published pricing describes a 500 MB/month private-repository offer for new ECR customers for one year, but this account-specific remaining offer is unverified; do not publish/push until verified. [AWS ECR pricing](https://aws.amazon.com/ecr/pricing/). | Images are project artifacts; deletion requires separate approval. No new ECR push. |
+| CloudWatch log group `/ecs/omar-app-task` | 12,707,028 stored bytes; no retention period (indefinite). | Current Free Tier API forecast is well below 5 GB for CloudWatch storage/ingestion, but unbounded retention can grow; this forecast does not prove future months stay within allowance. | Preserve logs pending approval; consider an approved retention policy or deletion after log retention review. |
+| EC2 AMI `ami-05524a5b2bbe1829c` + snapshot `snap-0f05c83c0b4526f8a` (`us-east-1`) | AMI name `ubuntu-docker-awscli-nginx`, disabled state; 8 GiB EBS snapshot from a terminated/nonexistent source instance. | EBS snapshot storage is metered by stored blocks; 8 GiB is volume/snapshot logical size, not the billable used-byte count. Free Tier allowance not verified. [EBS snapshot billing](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-snapshots.html). | Preserve until image/snapshot ownership and recovery need are confirmed. |
+| Manual RDS snapshots `database-1-snapshot` and `sec6-snapshot` (`us-east-1`) | Available, encrypted, manual; source DB identifiers `database-1` and `sec6`; no active RDS DB instances were returned. Reported allocated sizes 20 GiB and 400 GiB are not the snapshots' actual billable stored blocks. | Snapshot storage may incur charges; no account Free Tier allowance row for RDS/snapshot storage was returned. The names do not establish RAS ownership. | Do not delete until owner verifies data ownership/retention; separate approval required. |
+| S3 Gateway endpoint (`eu-west-3`) | Endpoint type `Gateway`, state available, S3 service. No S3 buckets were returned. | AWS documents no additional charge for S3 Gateway endpoints. | No cleanup needed for cost. |
+| VPC/subnets/security groups/route tables/IGW, IAM roles/users/keypairs, default groups/catalogs | Network objects are used by or may be shared with the deployment; IAM/keys include existing project/account credentials. | Most listed metadata has no direct hourly charge; attached services, IPv4, transfer, stored snapshots, and KMS key type/use must be accounted separately. | Preserve; do not remove shared access or network records in this operation. |
+
+## Cleanup dependency map and proposed exact sequence — NOT EXECUTED
+
+```text
+CloudFormation stack
+  └─ ECS service (desired/running 0)
+       └─ ALB target group (empty)
+ALB listener (HTTP :80) ──> target group
+ALB ──> AWS-managed ENI ──> service-managed public IPv4
+ALB subnet/security groups ──> project VPC network (may be reusable/shared)
+ECS task definition ──> ECR repository `omar` (three image manifests)
+CloudWatch log group `/ecs/omar-app-task` (retained separately)
+```
+
+If approved, the candidate named-resource cleanup sequence is:
+
+1. Delete CloudFormation stack `ECS-Console-V2-Service-omar-app-task-service-52q8ng22-omar-4bd75a27` in `eu-west-3` and wait for stack deletion. It manages the ECS service only; the current service has desired/running count 0.
+2. Delete ECS cluster `omar` after the service is gone (zero tasks).
+3. Delete ALB `arn:aws:elasticloadbalancing:eu-west-3:109573999710:loadbalancer/app/omar-app-alb-lb/95ed05bf54268a4c` in `eu-west-3`. This removes the public HTTP endpoint and ALB-managed interface/IP; it is irreversible and disrupts the endpoint.
+4. After ALB deletion, delete target group `arn:aws:elasticloadbalancing:eu-west-3:109573999710:targetgroup/omar-app-tg/33793a2a745f6894` if it remains.
+5. Verify stack/service/cluster/LB/target group/ALB-managed address are absent and check Cost Explorer/CUR after billing data catches up.
+
+Do not separately release the ALB-managed EIP; do not delete VPC, subnets, security groups, route tables, Internet Gateway, IAM roles/users, KMS keys, ECR images/repository, CloudWatch logs, AMI/snapshots, or any S3 state bucket in this sequence. ECR/log/snapshot cleanup requires separate data-retention approval and verified Free Tier/cost assessment. No resource changes or cleanup commands have been executed.
+
+## Current blocker and required approval
+
+The Free Tier API did not return remaining allowances for ALB, EC2/EBS snapshots, ECR, or RDS snapshots, and Cost Explorer results are estimated/inconsistent with public rates. This is an evidence gap, not proof that the architecture is ineligible. Investigate current offer rules, account eligibility, regional limits and aggregate usage. Preserve the active ALB and all other audited resources unless separately approved for cleanup.
+
+Before any cleanup mutation, the owner must explicitly approve the exact sequence above (CloudFormation stack/service, ECS cluster, ALB including loss of public endpoint and automatic ALB-managed IP release, and target group). Also confirm whether the three snapshots/AMI, ECR images, and CloudWatch logs may be retained or separately removed. No AWS delete operation is authorized by this report alone.
+
+## Follow-up audit scope and service cost summary — 2026-12-06T23:53:19+02:00
+
+A supplemental all-region pass was attempted for RDS clusters, FSx, Redshift, CodeBuild, SNS/SQS, Secrets Manager, API Gateway v1/v2, AWS Backup vaults, CloudFormation stacks, and CloudWatch alarms. It returned the named CloudFormation stack in `eu-west-3`, then an AWS CLI `codebuild list-projects` request timed out after 40 seconds in `ap-southeast-1`; the full supplemental pass did not complete. Do not infer absence of these services from that attempt. The earlier 17-region inventory remains as described above for the APIs that completed.
+
+| Cost item in the current account | Verified allowance / cost basis | Current decision |
+|---|---|---|
+| Free-plan credits | `$99.280351` remaining; expire `2027-02-02T15:16:41Z`. These are credits, not a no-credit Free Tier allowance. | Not an allowance; do not use to pay for otherwise-paid usage. |
+| EC2/EBS for new kubeadm cluster | Free Tier API gave no EC2/EBS offer row. No active EC2 instances or EBS volumes were returned by the 17-region service sweep. | Eligibility and remaining allowance are unverified; inspect offers, region, aggregate usage, and alternatives before provisioning. |
+| Existing ALB | Regional public price-list floor `$0.02646/hour` = about `$19.32` at 730 hours, before LCU/data transfer. | ACTIVE and metered; no ALB Free Tier usage row was returned. Exact account charge is not yet reconciled. |
+| Public IPv4 attached to ALB | One ALB-managed IPv4/EIP was observed; public IPv4 list price `$0.005/address-hour` = `$3.65` per address at 730 hours. ALB spans two subnets/AZs, but `describe-load-balancers` returned no address list; total billable public address count requires CUR verification. | Treat as metered; do not release directly. ALB deletion should remove managed addresses, then verify. |
+| ECS/Fargate | Service ACTIVE but desired/running tasks are 0; no Fargate compute is currently observed. | Service/cluster metadata can be removed after exact approval; no running task outage expected based on present state. |
+| ECR private repository | Three manifests; no lifecycle rule; account Free Tier response had no ECR offer row. Official pricing page states 500 MB/month private repository offer for new ECR customers for one year, but this account's eligibility/remaining period/storage is unverified. | Preserve existing artifacts; verify account ECR eligibility, stored bytes, and remaining aggregate allowance before publishing. |
+| CloudWatch logs | 12.7 MB stored; no retention. Free Tier forecast remains low at the current read, but indefinite retention and future ingestion are not bounded. | Preserve for retention; current low forecast does not establish future aggregate headroom. |
+| EBS and RDS manual snapshots | One 8 GiB EBS-backed AMI snapshot and two manual encrypted RDS snapshots (20 and 400 GiB allocated sizes) in `us-east-1`; actual billed block storage not returned. | Preserve as potentially valuable data; owner/retention and billable size are unverified. |
+| S3 gateway endpoint | Existing gateway endpoint confirmed; AWS documents no additional endpoint charge. | No cleanup needed; this does not make private image/package access free or provide ECR connectivity. |
+
+Known standard list-price reference for the ALB (not a Free Tier charge determination): approximately `$19.32/month` base plus one observed public IPv4 at `$3.65/month`, i.e. **at least about `$22.97/month` on the observed address basis**, before any additional ALB address, LCU, or data-transfer charges. If two public IPs are billable, the fixed estimate is about `$26.62/month` before usage. These are standard-price exposures, not an account bill or claim that the account is currently paying cash; Cost Explorer returned estimated fractional amounts inconsistent with this floor, and the free account plan has credits. Promotional credits must not be treated as Free Tier. Reconcile Free Tier usage and actual billing/CUR before determining whether allowance headroom exists.
+
+## Continuation note — 2026-12-07T00:09:59+02:00
+
+The 2026-12-06 inventory remains read-only and incomplete as documented. This continuation created no AWS resources and did not run Terraform plan/apply or publish images. Existing resources identified by the audit remain untouched. The account Free Tier API provided no verified remaining EC2/EBS/ECR/ELB/RDS allowances; investigate eligibility and account usage before determining feasibility. Promotional credits are not an allowance. Earlier cleanup instructions did not authorize deleting audited resources and no cleanup was executed. Automatic teardown is inapplicable because no temporary deployment was created.
+
+
+## Mandatory AWS Free Tier policy correction — 2026-12-07T11:36:48+02:00
+
+The previous strict $0 actual-cost/no-credit-usage deployment restriction was an incorrect instruction and is superseded. The rule is to keep total AWS usage within the actual account's applicable Free Tier eligibility and usage limits. Normal charges covered by those allowances are acceptable. Promotional credits must not pay for usage outside Free Tier. Verify service and resource eligibility, region, account allowance, remaining quota, and aggregate usage; investigate eligible alternatives before declaring a component blocked. Preserve the audited pre-existing AWS resources. No AWS resources were created, changed, or deleted for this policy correction.
+
+## Account-specific kubeadm eligibility update — 2026-12-07T12:35:42+02:00
+
+The AWS read-only review in `docs/agent-logs/codex-aws-free-tier-review.md` found account creation date **2026-07-31**, account plan **FREE / ACTIVE** through **2027-02-02T15:16:41Z**, and Free Tier usage API rows for Glue, SQS, CloudWatch, and KMS only. EC2/EBS/ECR/ELB/public IPv4/RDS usage rows were absent; this absence alone does not establish ineligibility. EC2 and RDS account activities show completion rewards paid as credits, which are not usage allowances. Paris `free-tier-eligible` instance-type labels are also not account allowance evidence. Consequently, no EC2 instance-hour allowance for the new kubeadm cluster has been verified without relying on credits. This is the immediate evidence blocker for provisioning; do not present the prior strict-$0/list-price test as current policy. Keep the legacy resources in the audit untouched. Verify account-plan offer details and remaining/aggregate allowances for EC2, EBS, ECR, public IP/network transfer, load balancing (if needed), monitoring, and snapshots before reconsidering.
+
+## AWS eligibility recheck — 2026-12-07T12:47:21+02:00
+
+The read-only recheck is recorded in `docs/agent-logs/codex-aws-eligibility-resume.md`. It confirms the 2026-07-31 account creation date, FREE/ACTIVE plan through 2027-02-02, usage rows for Glue/SQS/CloudWatch/SNS/KMS, and no usage rows for EC2/EBS/ECR/ELB/public IPv4/RDS. AWS documents Free-plan offers as Always Free and the post-2025 EC2 offer as credit-backed. Under the project rule excluding promotional credits, **no EC2 compute allowance is verified**. Generic Always Free candidates include ECR Public and aggregate internet transfer, but neither supplies required compute. Account-specific EBS, private ECR, IPv4, ALB, and aggregate transfer headroom remain unverified. No AWS resource or state operation occurred.
+
+## Targeted Terraform dev-root offer check — 2026-12-08T18:43:50+02:00
+
+The target root is infra/terraform/dev (no 	erraform2/ root exists in this checkout). Read-only checks in u-west-3 report the 	3.micro EC2 type as FreeTierEligible=true; AWS's current EC2 Free Tier documentation lists this type. The RDS orderable-options API confirms PostgreSQL db.t4g.micro is available in the region, and the current AWS RDS Free Tier page lists db.t4g.micro under the Free Plan. These are finite Free Plan offers; AWS says the Free plan ends after six months or when credits are exhausted. Treat usage beyond any applicable account allowance/offer as non-compliant. Sources: [EC2 Free Tier usage](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html), [RDS Free Tier](https://aws.amazon.com/rds/free/), [AWS Free Tier FAQs](https://aws.amazon.com/free/free-tier-faqs/).
+
+The dev root additionally creates standard VPC networking/security groups, one EC2 public IPv4, EC2 gp3 root storage, a single-AZ RDS PostgreSQL DB with 20 GiB gp2, 11 private ECR repositories, API Gateway HTTP API, two Lambdas, IAM roles/policies, and two SSM Standard SecureString parameters. ECR's published new-customer allowance is 500 MB/month for one year; account inventory currently contains about 120.95 MiB in its existing private ECR repository, but the account offer start/end and image footprint for the new services are not verified. Existing aggregate ALB usage must be included. Therefore, **the core instance classes are eligible, but the complete stack's account-specific aggregate Free Tier coverage is not certified**. No AWS resources were mutated and no remote-state plan was available.
+
+The previous strict- wording in this audit is historical and is superseded by the current AWS Free Tier eligibility/usage-limits policy in AGENTS.md; do not interpret this update as approval to exceed an offer or use non-Free-Tier paid usage.
+
+## GitHub workflow verification and current resource classification — 2026-12-08T19:41:00+02:00
+
+The backend changes were pushed to main. The push-triggered Docker stack smoke initially failed because the newer authentication middleware required JWT_SECRET in Cost, Sales, Transfer and Reports; deploy/docker-compose.yml was corrected and run 48119913873 then passed all ten API health endpoints after PostgreSQL bootstrap and Goose migrations. This was a disposable CI environment; no AWS resource or ECR image was created.
+
+For infra/terraform/dev, the current individual offer evidence is:
+
+- EC2 	3.micro: type is marked Free Tier eligible in u-west-3 and listed in current [EC2 Free Tier usage](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html). The new Free Plan is limited by time/credit terms; not an indefinite usage allowance.
+- RDS PostgreSQL db.t4g.micro: listed on the current [RDS Free Tier page](https://aws.amazon.com/rds/free/) for the Free Plan. Single-AZ is configured. This does not by itself verify remaining compute/storage allowance for the full time period.
+- ECR private storage: the published offer is 500 MB/month for one year for new ECR customers ([ECR pricing](https://aws.amazon.com/ecr/pricing/)). Account-wide stored image size is about 120.95 MiB; remaining offer time and planned image footprint were not established.
+- API Gateway HTTP API: published Free Tier limit is one million calls/month for up to 12 months ([API Gateway pricing](https://aws.amazon.com/api-gateway/pricing/)); Lambda has its documented request/compute allowances ([Lambda pricing](https://aws.amazon.com/lambda/pricing/)). Account-level aggregate headroom was not established.
+- Standard Parameter Store parameters have no additional charge ([Systems Manager pricing](https://aws.amazon.com/systems-manager/pricing/)). VPC, route, subnet, IGW, SG and IAM objects do not have hourly instance-style charges; associated storage, IP, request and transfer usage still must remain inside applicable offers.
+
+The S3 state bucket, EBS/RDS storage, public IPv4 use, CloudWatch logs and combined account usage—including the preserved existing ALB—were not confirmed within remaining account allowances. AWS documents the new Free Plan as lasting up to six months or until credits are exhausted ([Free Tier FAQs](https://aws.amazon.com/free/free-tier-faqs/)). Thus the individual core EC2/RDS configurations are eligible, but the complete Terraform deployment is **not verified to fit aggregate Free Tier allowances**. Do not treat a passing CI smoke test or a local-state plan as AWS deployment approval.

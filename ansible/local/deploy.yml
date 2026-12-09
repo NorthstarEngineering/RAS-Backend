@@ -1,0 +1,260 @@
+---
+- name: Build and deploy the RAS local integration slice
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    deploy_local: false
+    repo_wsl: /mnt/c/Users/myfin/OneDrive/Desktop/RAS-backend
+    repo_win: C:/Users/myfin/OneDrive/Desktop/RAS-backend
+    docker_exe: /mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe
+    kubectl_exe: /mnt/c/Program Files/Docker/Docker/resources/bin/kubectl.exe
+    minikube_exe: /mnt/c/Users/myfin/AppData/Local/minikube/minikube.exe
+    helm_exe: /mnt/c/Users/myfin/bin/helm.exe
+    local_namespace: ras-local
+    local_env_file: "{{ repo_wsl }}/.env"
+    image_builds:
+      - context: database
+        image: ras-db-migrations:local
+        dockerfile: Dockerfile
+      - context: services/auth-api
+        image: ras-auth-api:local
+        dockerfile: Dockerfile
+      - context: services/branch-api
+        image: ras-branch-api:local
+        dockerfile: Dockerfile
+      - context: services/attendance-api
+        image: ras-attendance-api:local
+        dockerfile: Dockerfile
+      - context: services/central-kitchen-supply
+        image: ras-central-kitchen-api:local
+        dockerfile: Dockerfile
+      - context: services/menu-api
+        image: ras-menu-api:local
+        dockerfile: Dockerfile
+      - context: services/sales-api
+        image: ras-sales-api:local
+        dockerfile: Dockerfile
+      - context: services/cost-api
+        image: ras-cost-api:local
+        dockerfile: Dockerfile
+      - context: services/transfer-api
+        image: ras-transfer-api:local
+        dockerfile: Dockerfile
+      - context: services/reports-api
+        image: ras-reports-api:local
+        dockerfile: Dockerfile
+      - context: services/inventory-api
+        image: ras-inventory-api:local
+        dockerfile: Dockerfile
+    deployments:
+      - auth-api
+      - branch-api
+      - attendance-api
+      - central-kitchen-supply
+      - menu-api
+      - sales-api
+      - cost-api
+      - transfer-api
+      - reports-api
+      - inventory-api
+  tasks:
+    - name: Confirm the local secret file exists without printing its contents
+      ansible.builtin.stat:
+        path: "{{ local_env_file }}"
+      register: env_file
+
+    - name: Require an ignored local environment file
+      ansible.builtin.assert:
+        that:
+          - env_file.stat.exists
+          - env_file.stat.isreg
+        fail_msg: "Create the ignored repository .env using the documented local keys before deployment. Values are never displayed."
+      when: deploy_local | bool
+
+    - name: Check Docker Engine without changing it
+      ansible.builtin.command:
+        argv: ["{{ docker_exe }}", version, --format, "{{ '{{' }}.Server.Version{{ '}}' }}"]
+      async: 20
+      poll: 1
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: Confirm the selected kubeconfig context is the existing Minikube profile
+      ansible.builtin.command:
+        argv: ["{{ kubectl_exe }}", config, current-context]
+      register: context_check
+      changed_when: false
+      failed_when: false
+
+    - name: Check the existing Kubernetes API and node without changing the cluster
+      ansible.builtin.command:
+        argv: ["{{ kubectl_exe }}", get, nodes, --no-headers]
+      async: 15
+      poll: 1
+      register: kubernetes_check
+      changed_when: false
+      failed_when: false
+
+    - name: Show sanitized preflight result
+      ansible.builtin.debug:
+        msg:
+          - "Docker Engine reachable: {{ docker_check.get('rc', 124) == 0 }}"
+          - "Selected context is Minikube: {{ context_check.stdout | default('') | trim == 'minikube' }}"
+          - "Kubernetes API reachable: {{ kubernetes_check.get('rc', 124) == 0 }}"
+          - "Deployment enabled: {{ deploy_local | bool }}"
+          - "No cluster changes were made by preflight."
+
+    - name: Require healthy Docker and a Ready existing node before deployment
+      ansible.builtin.assert:
+        that:
+          - docker_check.get('rc', 124) == 0
+          - context_check.get('rc', 1) == 0
+          - context_check.stdout | trim == 'minikube'
+          - kubernetes_check.get('rc', 124) == 0
+          - "' Ready ' in (' ' ~ kubernetes_check.get('stdout', '') ~ ' ')"
+        fail_msg: "Preflight failed. Recover Docker and the existing Minikube API before retrying; no resources were changed."
+      when: deploy_local | bool
+
+    - name: Build the local integration images
+      ansible.builtin.command:
+        argv:
+          - "{{ docker_exe }}"
+          - build
+          - --tag
+          - "{{ item.image }}"
+          - --file
+          - "{{ item.dockerfile }}"
+          - .
+      args:
+        chdir: "{{ repo_wsl }}/{{ item.context }}"
+      loop: "{{ image_builds }}"
+      when: deploy_local | bool
+
+    - name: Load each application image into the existing Minikube profile
+      ansible.builtin.command:
+        argv: ["{{ minikube_exe }}", image, load, "{{ item.image }}", --profile, minikube]
+      loop: "{{ image_builds }}"
+      when: deploy_local | bool
+
+    - name: Create namespace manifest idempotently
+      ansible.builtin.command:
+        argv: ["{{ kubectl_exe }}", create, namespace, "{{ local_namespace }}", --dry-run=client, -o, yaml]
+      register: namespace_manifest
+      changed_when: false
+      when: deploy_local | bool
+
+    - name: Apply the namespace manifest
+      ansible.builtin.command:
+        argv: ["{{ kubectl_exe }}", apply, -f, -]
+        stdin: "{{ namespace_manifest.stdout }}"
+      when: deploy_local | bool
+
+    - name: Create bootstrap ConfigMap manifest
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_exe }}"
+          - create
+          - configmap
+          - ras-db-bootstrap
+          - "--from-file=roles.sql={{ repo_win }}/database/bootstrap/roles.sql"
+          - --namespace
+          - "{{ local_namespace }}"
+          - --dry-run=client
+          - -o
+          - yaml
+      register: bootstrap_manifest
+      changed_when: false
+      when: deploy_local | bool
+
+    - name: Apply the bootstrap ConfigMap
+      ansible.builtin.command:
+        argv: ["{{ kubectl_exe }}", apply, -f, -]
+        stdin: "{{ bootstrap_manifest.stdout }}"
+      when: deploy_local | bool
+
+    - name: Create local Kubernetes Secret manifest from ignored .env
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_exe }}"
+          - create
+          - secret
+          - generic
+          - ras-local-secrets
+          - "--from-env-file={{ repo_win }}/.env"
+          - --namespace
+          - "{{ local_namespace }}"
+          - --dry-run=client
+          - -o
+          - yaml
+      register: secret_manifest
+      changed_when: false
+      no_log: true
+      when: deploy_local | bool
+
+    - name: Apply local Kubernetes Secret without logging its data
+      ansible.builtin.command:
+        argv: ["{{ kubectl_exe }}", apply, -f, -]
+        stdin: "{{ secret_manifest.stdout }}"
+      no_log: true
+      when: deploy_local | bool
+
+    - name: Install or upgrade the private PostgreSQL release
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_exe }}"
+          - upgrade
+          - --install
+          - postgres
+          - "{{ repo_win }}/deploy/helm/postgres"
+          - --namespace
+          - "{{ local_namespace }}"
+          - --wait
+          - --timeout
+          - 180s
+      when: deploy_local | bool
+
+    - name: Install or upgrade bootstrap and Goose migration Jobs
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_exe }}"
+          - upgrade
+          - --install
+          - ras-db-init
+          - "{{ repo_win }}/deploy/helm/database-jobs"
+          - --namespace
+          - "{{ local_namespace }}"
+          - --wait
+          - --timeout
+          - 180s
+      when: deploy_local | bool
+
+    - name: Install or upgrade all ten API services
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_exe }}"
+          - upgrade
+          - --install
+          - inventory-slice
+          - "{{ repo_win }}/deploy/helm/inventory-slice"
+          - --namespace
+          - "{{ local_namespace }}"
+          - --wait
+          - --timeout
+          - 180s
+      when: deploy_local | bool
+
+    - name: Verify all selected workloads become Available
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_exe }}"
+          - rollout
+          - status
+          - "deployment/{{ item }}"
+          - --namespace
+          - "{{ local_namespace }}"
+          - --timeout=180s
+      loop: "{{ deployments }}"
+      changed_when: false
+      when: deploy_local | bool

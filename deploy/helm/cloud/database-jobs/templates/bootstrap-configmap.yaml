@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.bootstrapConfigMap }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-1"
+    helm.sh/hook-delete-policy: before-hook-creation
+  labels:
+    app.kubernetes.io/name: database-bootstrap
+    app.kubernetes.io/part-of: ras-cloud
+data:
+  roles.sql: |-
+{{ .Files.Get "files/roles.sql" | indent 4 }}

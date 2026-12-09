@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ras-local-inventory-slice
+description: Local-only PostgreSQL plus all ten RAS Go API services
+type: application
+version: 0.1.0

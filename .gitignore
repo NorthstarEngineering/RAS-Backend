@@ -36,3 +36,6 @@ Thumbs.db
 
 # Nested repository
 RAS-Backend/
+
+# Local backup snapshots
+**/*.bak*

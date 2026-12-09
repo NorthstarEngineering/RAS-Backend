@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ras-cloud-observability-config
+description: RAS probes, alert rules, and Grafana dashboard; requires Prometheus Operator and blackbox exporter
+type: application
+version: 0.1.0
+appVersion: "1.0"

@@ -1,0 +1,20 @@
+existingSecret: ras-cloud-secrets
+bootstrapConfigMap: ras-cloud-db-bootstrap
+postgresImage: postgres:16-alpine
+imageRegistry: REPLACE_ACCOUNT.dkr.ecr.REPLACE_REGION.amazonaws.com
+imageRepositoryPrefix: ras-kubeadm-draft
+migrationImageName: ras-db-migrations
+imageTag: REPLACE_TAG
+database: restaurant_db
+host: postgres.ras.svc.cluster.local
+port: 5432
+sslmode: verify-full
+postgresCaSecret: ras-postgres-client-ca
+postgresCaMountPath: /etc/ras-postgres-ca/ca.crt
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

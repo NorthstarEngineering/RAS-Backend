@@ -1,0 +1,26 @@
+# Verify account/region Free Tier eligibility and remaining aggregate usage before provisioning.
+# Keep all administrative endpoints private. Use a reviewed SSM port-forward workflow.
+server:
+  service:
+    type: ClusterIP
+  ingress:
+    enabled: false
+configs:
+  cm:
+    resource.customizations.health.argoproj.io_Application: |
+      hs = {}
+      hs.status = "Progressing"
+      hs.message = ""
+      if obj.status ~= nil and obj.status.health ~= nil then
+        hs.status = obj.status.health.status
+        if obj.status.health.message ~= nil then
+          hs.message = obj.status.health.message
+        end
+      end
+      return hs
+  params:
+    server.insecure: false
+controller:
+  replicas: 1
+repoServer:
+  replicas: 1

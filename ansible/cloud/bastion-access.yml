@@ -1,0 +1,292 @@
+---
+- name: Fail closed before changing a cloud cluster or bastion
+  hosts: localhost
+  gather_facts: false
+  vars:
+    cloud_cost_gate_acknowledged: false
+    bastion_access_enabled: false
+  tasks:
+    - name: Require access opt-in, verified allowance, and target hosts
+      ansible.builtin.assert:
+        that:
+          - cloud_cost_gate_acknowledged | bool
+          - bastion_access_enabled | bool
+          - groups.get('control_plane', []) | length == 1
+          - groups.get('bastion', []) | length == 1
+          - kube_control_plane_endpoint is defined
+          - kube_control_plane_endpoint | length > 0
+          - kube_control_plane_endpoint is search(':6443$')
+        fail_msg: >-
+          FREE TIER GATE: verify eligibility and remaining aggregate usage.
+          Local flags do not prove eligibility. Require verified Free Tier coverage, one control
+          plane, one Bastion, and the private API endpoint.
+
+- name: Create a bounded read-only identity for Bastion port-forwards
+  hosts: control_plane
+  become: true
+  gather_facts: false
+  vars:
+    cloud_cost_gate_acknowledged: false
+    bastion_access_enabled: false
+    kube_control_plane_endpoint: ""
+  tasks:
+    - name: Recheck explicit opt-in before modifying Kubernetes RBAC
+      ansible.builtin.assert:
+        that:
+          - cloud_cost_gate_acknowledged | bool
+          - bastion_access_enabled | bool
+          - kube_control_plane_endpoint | length > 0
+          - kube_control_plane_endpoint is search(':6443$')
+        fail_msg: "FREE TIER GATE: verify eligibility and remaining aggregate usage before changing cluster RBAC."
+
+    - name: Confirm GitOps-managed target namespaces already exist
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - get
+          - namespace
+          - ras
+          - monitoring
+          - argocd
+      changed_when: false
+
+    - name: Ensure protected control-plane configuration directory exists
+      ansible.builtin.file:
+        path: /etc/ras
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Install least-privilege Bastion observer RBAC
+      ansible.builtin.copy:
+        dest: /etc/ras/bastion-observer-rbac.yaml
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: ras-bastion-observer
+            namespace: kube-system
+          automountServiceAccountToken: false
+          ---
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: ras-bastion-node-observer
+          rules:
+            - apiGroups: [""]
+              resources: ["nodes", "namespaces"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: ["storage.k8s.io"]
+              resources: ["storageclasses"]
+              verbs: ["get", "list", "watch"]
+          ---
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRoleBinding
+          metadata:
+            name: ras-bastion-node-observer
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: ras-bastion-node-observer
+          subjects:
+            - kind: ServiceAccount
+              name: ras-bastion-observer
+              namespace: kube-system
+          ---
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: Role
+          metadata:
+            name: ras-bastion-observer
+            namespace: ras
+          rules:
+            - apiGroups: [""]
+              resources: ["pods", "services", "endpoints", "events"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: [""]
+              resources: ["pods/log"]
+              verbs: ["get"]
+            - apiGroups: [""]
+              resources: ["pods/portforward"]
+              verbs: ["create"]
+            - apiGroups: ["apps"]
+              resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: ["batch"]
+              resources: ["jobs", "cronjobs"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: ["networking.k8s.io"]
+              resources: ["ingresses", "networkpolicies"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: [""]
+              resources: ["persistentvolumeclaims"]
+              verbs: ["get", "list", "watch"]
+          ---
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: ras-bastion-observer
+            namespace: ras
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: ras-bastion-observer
+          subjects:
+            - kind: ServiceAccount
+              name: ras-bastion-observer
+              namespace: kube-system
+          ---
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: Role
+          metadata:
+            name: ras-bastion-portforward
+            namespace: monitoring
+          rules:
+            - apiGroups: [""]
+              resources: ["pods", "services", "endpoints"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: [""]
+              resources: ["pods/portforward"]
+              verbs: ["create"]
+          ---
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: ras-bastion-portforward
+            namespace: monitoring
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: ras-bastion-portforward
+          subjects:
+            - kind: ServiceAccount
+              name: ras-bastion-observer
+              namespace: kube-system
+          ---
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: Role
+          metadata:
+            name: ras-bastion-portforward
+            namespace: argocd
+          rules:
+            - apiGroups: [""]
+              resources: ["pods", "services", "endpoints"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: [""]
+              resources: ["pods/portforward"]
+              verbs: ["create"]
+          ---
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: ras-bastion-portforward
+            namespace: argocd
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: ras-bastion-portforward
+          subjects:
+            - kind: ServiceAccount
+              name: ras-bastion-observer
+              namespace: kube-system
+      register: bastion_rbac_manifest
+
+    - name: Apply the namespaced observer and ClusterRole limited to node metadata
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - apply
+          - -f
+          - /etc/ras/bastion-observer-rbac.yaml
+      register: bastion_rbac_apply
+      changed_when: "'created' in bastion_rbac_apply.stdout or 'configured' in bastion_rbac_apply.stdout"
+
+    - name: Request a one-hour ServiceAccount token without logging it
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - -n
+          - kube-system
+          - create
+          - token
+          - ras-bastion-observer
+          - --duration=1h
+      register: ras_bastion_observer_token
+      changed_when: false
+      no_log: true
+
+    - name: Read public Kubernetes CA certificate for kubeconfig generation
+      ansible.builtin.slurp:
+        src: /etc/kubernetes/pki/ca.crt
+      register: ras_kubernetes_ca
+
+    - name: Keep short-lived token and public CA in controller memory only
+      ansible.builtin.set_fact:
+        cacheable: false
+        ras_bastion_observer_token_value: "{{ ras_bastion_observer_token.stdout }}"
+        ras_kubernetes_ca_data: "{{ ras_kubernetes_ca.content }}"
+      no_log: true
+
+- name: Install short-lived restricted kubeconfig on Bastion
+  hosts: bastion
+  become: true
+  gather_facts: false
+  vars:
+    cloud_cost_gate_acknowledged: false
+    bastion_access_enabled: false
+    kube_control_plane_endpoint: ""
+  tasks:
+    - name: Require successful control-plane token creation before writing config
+      ansible.builtin.assert:
+        that:
+          - cloud_cost_gate_acknowledged | bool
+          - bastion_access_enabled | bool
+          - groups.get('control_plane', []) | length == 1
+          - hostvars[groups['control_plane'][0]].ras_bastion_observer_token_value is defined
+          - hostvars[groups['control_plane'][0]].ras_kubernetes_ca_data is defined
+          - kube_control_plane_endpoint is search(':6443$')
+        fail_msg: "No short-lived observer token or CA is available; no Bastion kubeconfig was written."
+
+    - name: Ensure protected Bastion configuration directory exists
+      ansible.builtin.file:
+        path: /etc/ras
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Write restricted one-hour kubeconfig without printing token material
+      ansible.builtin.copy:
+        dest: /etc/ras/observer.kubeconfig
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          apiVersion: v1
+          kind: Config
+          clusters:
+            - name: ras-private
+              cluster:
+                server: "https://{{ kube_control_plane_endpoint }}"
+                certificate-authority-data: "{{ hostvars[groups['control_plane'][0]].ras_kubernetes_ca_data }}"
+          contexts:
+            - name: ras-observer
+              context:
+                cluster: ras-private
+                user: ras-bastion-observer
+                namespace: ras
+          current-context: ras-observer
+          users:
+            - name: ras-bastion-observer
+              user:
+                token: "{{ hostvars[groups['control_plane'][0]].ras_bastion_observer_token_value }}"
+      no_log: true

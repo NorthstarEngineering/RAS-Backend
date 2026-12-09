@@ -1,0 +1,18 @@
+nameOverride: postgres
+image: postgres:16.6-alpine
+database: restaurant_db
+username: migration_admin
+existingSecret: ras-cloud-secrets
+passwordKey: MIGRATION_DB_PASSWORD
+tlsSecret: ras-postgres-server-tls
+storageClassName: gp3-encrypted-retain
+storage: 30Gi
+deploymentSessionId: ras-kubeadm-20261207-run-01
+deploymentOwner: NorthstarEngineering
+resources:
+  requests:
+    cpu: 200m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi

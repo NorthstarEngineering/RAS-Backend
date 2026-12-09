@@ -1,0 +1,15 @@
+nameOverride: postgres
+image: postgres:16-alpine
+database: restaurant_db
+username: migration_admin
+existingSecret: ras-local-secrets
+passwordKey: MIGRATION_DB_PASSWORD
+storageClassName: standard
+storage: 3Gi
+resources:
+  requests:
+    cpu: 200m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi

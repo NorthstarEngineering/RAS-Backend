@@ -1,0 +1,247 @@
+existingSecret: ras-local-secrets
+databaseHost: postgres
+databasePort: 5432
+databaseName: restaurant_db
+imagePullPolicy: IfNotPresent
+services:
+  - name: auth-api
+    image: ras-auth-api:local
+    port: 9001
+    healthPath: /health
+    env:
+      - name: PORT
+        value: "9001"
+      - name: APP_ENV
+        value: development
+      - name: DB_HOST
+        value: postgres
+      - name: DB_PORT
+        value: "5432"
+      - name: DB_NAME
+        value: restaurant_db
+      - name: DB_USER
+        value: auth_app
+      - name: DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: AUTH_DB_PASSWORD
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: JWT_SECRET
+      - name: SEED_CEO_NAME
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: SEED_CEO_NAME
+      - name: SEED_CEO_EMAIL
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: SEED_CEO_EMAIL
+      - name: SEED_CEO_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: SEED_CEO_PASSWORD
+  - name: branch-api
+    image: ras-branch-api:local
+    port: 9002
+    healthPath: /health
+    env:
+      - name: PORT
+        value: "9002"
+      - name: DB_HOST
+        value: postgres
+      - name: DB_PORT
+        value: "5432"
+      - name: DB_NAME
+        value: restaurant_db
+      - name: DB_USER
+        value: branch_app
+      - name: DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: BRANCH_DB_PASSWORD
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: JWT_SECRET
+  - name: attendance-api
+    image: ras-attendance-api:local
+    port: 9003
+    healthPath: /health
+    env:
+      - name: PORT
+        value: "9003"
+      - name: DB_HOST
+        value: postgres
+      - name: DB_PORT
+        value: "5432"
+      - name: DB_NAME
+        value: restaurant_db
+      - name: DB_USER
+        value: attendance_app
+      - name: DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: ATTENDANCE_DB_PASSWORD
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: JWT_SECRET
+  - name: central-kitchen-supply
+    image: ras-central-kitchen-api:local
+    port: 9004
+    healthPath: /health
+    env:
+      - name: CENTRAL_KITCHEN_DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: CENTRAL_KITCHEN_DB_PASSWORD
+      - name: DATABASE_URL
+        value: "postgres://central_kitchen_app:$(CENTRAL_KITCHEN_DB_PASSWORD)@postgres:5432/restaurant_db?sslmode=disable"
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: JWT_SECRET
+  - name: menu-api
+    image: ras-menu-api:local
+    port: 9005
+    healthPath: /health
+    env:
+      - name: PORT
+        value: "9005"
+      - name: DB_HOST
+        value: postgres
+      - name: DB_PORT
+        value: "5432"
+      - name: DB_NAME
+        value: restaurant_db
+      - name: DB_USER
+        value: menu_app
+      - name: DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: MENU_DB_PASSWORD
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: JWT_SECRET
+      - name: DB_SSLMODE
+        value: disable
+  - name: sales-api
+    image: ras-sales-api:local
+    port: 9006
+    healthPath: /health
+    env:
+      - name: SALES_DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: SALES_DB_PASSWORD
+      - name: DATABASE_URL
+        value: "postgres://sales_app:$(SALES_DB_PASSWORD)@postgres:5432/restaurant_db?sslmode=disable"
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: JWT_SECRET
+  - name: cost-api
+    image: ras-cost-api:local
+    port: 9007
+    healthPath: /health
+    env:
+      - name: COST_DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: COST_DB_PASSWORD
+      - name: DATABASE_URL
+        value: "postgres://cost_app:$(COST_DB_PASSWORD)@postgres:5432/restaurant_db?sslmode=disable"
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: JWT_SECRET
+  - name: transfer-api
+    image: ras-transfer-api:local
+    port: 9008
+    healthPath: /healthz
+    env:
+      - name: PORT
+        value: "9008"
+      - name: TRANSFER_DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: TRANSFER_DB_PASSWORD
+      - name: DATABASE_URL
+        value: "postgres://transfer_app:$(TRANSFER_DB_PASSWORD)@postgres:5432/restaurant_db?sslmode=disable"
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: JWT_SECRET
+  - name: reports-api
+    image: ras-reports-api:local
+    port: 9009
+    healthPath: /health
+    env:
+      - name: PORT
+        value: "9009"
+      - name: DB_HOST
+        value: postgres
+      - name: DB_PORT
+        value: "5432"
+      - name: DB_NAME
+        value: restaurant_db
+      - name: DB_USER
+        value: reports_app
+      - name: DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: REPORTS_DB_PASSWORD
+      - name: DB_SSLMODE
+        value: disable
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: JWT_SECRET
+  - name: inventory-api
+    image: ras-inventory-api:local
+    port: 9010
+    healthPath: /healthz
+    readyPath: /readyz
+    env:
+      - name: INVENTORY_DB_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: INVENTORY_DB_PASSWORD
+      - name: DATABASE_URL
+        value: "postgres://inventory_app:$(INVENTORY_DB_PASSWORD)@postgres:5432/restaurant_db?sslmode=disable"
+      - name: JWT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ras-local-secrets
+            key: JWT_SECRET
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

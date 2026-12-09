@@ -1,0 +1,23 @@
+{{- range .Values.services }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: {{ .name }}-health
+  namespace: {{ $.Values.namespace }}
+  labels:
+    release: kube-prometheus-stack
+spec:
+  interval: 30s
+  module: {{ $.Values.blackboxExporter.module }}
+  prober:
+    url: {{ printf "%s.%s.svc.cluster.local:9115" $.Values.blackboxExporter.service $.Values.blackboxExporter.namespace | quote }}
+  targets:
+    staticConfig:
+      static:
+        - {{ printf "http://%s.%s.svc.cluster.local:%d%s" .name $.Values.namespace (int .port) .path | quote }}
+      relabelingConfigs:
+        - sourceLabels: [__address__]
+          targetLabel: service
+          replacement: {{ .name | quote }}
+{{- end }}

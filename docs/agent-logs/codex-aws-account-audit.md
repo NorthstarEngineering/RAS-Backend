@@ -1,0 +1,22 @@
+
+### Entry 1 — read-only AWS account Free Tier audit and cleanup plan
+
+- Agent name: codex-aws-account-audit
+- Task description: Audit current Free Tier state and relevant AWS resources across enabled regions; prepare dependency-aware cleanup review without performing AWS changes.
+- Exact timestamp: 2026-12-06T23:43:48+02:00
+- Action or command executed: Read AGENTS.md, checklist, shared log, and existing cloud review. Ran read-only `aws sts get-caller-identity`, `ec2 describe-regions`, `freetier get-account-plan-state`, `freetier get-free-tier-usage`, Cost Explorer queries, 17-region service inventory (EC2, EBS volumes, EIPs, NAT, VPC endpoints, ALB/classic ELB, ECS/EKS, RDS, EFS, ElastiCache, OpenSearch, ECR, CloudFormation, Lambda, CloudWatch Logs, DynamoDB), six indexed-region Resource Explorer queries, plus direct ECS/ALB/EIP/ECR/CloudWatch/snapshot/AMI/RDS/SG dependency reads. Queried official AWS Free Tier and pricing documentation. No AWS create/modify/delete/stop/deploy/publish command was issued.
+- Result: PASS — read-only identity/region/plan/usage queries succeeded. Free account plan is active with $99.280351 credits remaining and expires 2027-02-02 15:16:41 UTC. Free Tier API returned only Glue, CloudWatch, and KMS usage rows; no account-specific remaining allowance rows for EC2/EBS/ECR/ELB/RDS. Confirmed in eu-west-3: active ECS cluster/service but 0 desired/running Fargate tasks; active public ALB with HTTP/80, empty target group, and 0.0.0.0/0 ingress; ALB-managed public IPv4; ECR `omar` repo (3 manifests, no lifecycle policy); and a 12.7 MB log group with no retention. Found 8 GiB EC2/AMI snapshot and two manual encrypted RDS snapshots (20/400 GiB allocated) in us-east-1. No active EC2 instances, volumes, NAT gateways, RDS DBs, EKS clusters, EFS, ElastiCache clusters, OpenSearch domains, or DynamoDB tables were returned by the queried APIs across 17 enabled regions. Resource Explorer indexes existed in six regions, so it is not a full account inventory.
+- Error or problem encountered: Resource Explorer showed a second `eu-west-3` EIP that direct `describe-addresses` reported `InvalidAllocationID.NotFound`; treat Explorer result as stale. One inventory harness failed because it treated KMS key IDs as objects; corrected the harness and completed the snapshot sweep. ECR lifecycle query returned `LifecyclePolicyNotFoundException`, confirming no lifecycle policy. Cost Explorer current-period values are estimated and do not reconcile to the ALB public list-price floor, so they cannot certify $0.
+- Resolution or next action: Append full inventory, account Free Tier evidence, pricing, dependency map, and proposed deletion sequence to `docs/aws-free-tier-audit.md`. Update AGENTS.md with the global cost gate. Make no AWS changes until exact deletion operations and implications are reviewed and explicitly approved; preserve snapshots/images/logs pending ownership/retention decisions.
+- Files changed: `AGENTS.md`, `docs/aws-free-tier-audit.md`, `docs/AI_SHARED_LOG.md`, `docs/PROJECT_CHECKLIST.md`, `docs/agent-logs/codex-aws-account-audit.md`.
+
+### Entry 2 — correction and supplemental scan timeout
+
+- Agent name: codex-aws-account-audit
+- Task description: Correct report interpolation and document incomplete supplemental service inventory.
+- Exact timestamp: 2026-12-06T23:53:19+02:00
+- Action or command executed: Appended a correction to checklist/shared audit after reviewing PowerShell interpolation error. Attempted read-only supplemental APIs across 17 regions for RDS clusters, FSx, Redshift, CodeBuild, SNS/SQS, Secrets Manager, API Gateway v1/v2, Backup, CloudFormation and alarms; one CodeBuild API call timed out after 40 seconds in `ap-southeast-1`, so the sweep aborted.
+- Result: PASS for report correction; FAIL/INCOMPLETE for supplemental sweep. No resource mutations occurred. The revised audit adds current ALB public-rate exposure and keeps account cost/eligibility unverified.
+- Error or problem encountered: AWS CodeBuild regional listing timed out; prior Entry 32 cost line had shell-interpolated currency symbols.
+- Resolution or next action: Treat supplemental service inventory as incomplete; no absence inference for unreturned service families. Reconcile ALB costs in CUR before any $0 claim. Exact cleanup approval is still required; preserve logs, ECR images and snapshots.
+- Files changed: `docs/aws-free-tier-audit.md`, `docs/AI_SHARED_LOG.md`, `docs/PROJECT_CHECKLIST.md`, `docs/agent-logs/codex-aws-account-audit.md`.

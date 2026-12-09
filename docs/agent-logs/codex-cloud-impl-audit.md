@@ -1,0 +1,25 @@
+# Cloud implementation review
+
+## Entry — 2026-12-07T12:57:22+02:00
+
+- Agent: `cloud_impl_audit`
+- Task: Inspect isolated AWS Terraform, Ansible, Helm, and workflow implementation; fix safe static issue(s) without AWS operations.
+- Files inspected: `AGENTS.md`, `docs/PROJECT_CHECKLIST.md`, `docs/AI_SHARED_LOG.md`, `infra/terraform/kubeadm/*.tf`, `infra/terraform/kubeadm/README.md`, `ansible/cloud/*`, `deploy/helm/cloud/*`, `.github/workflows/aws-cloud-build-manual.yml`.
+- Action/commands: Read required project instructions/reports and cloud deployment files; ran `terraform fmt -check -recursive infra/terraform/kubeadm`; ran `terraform -chdir=infra/terraform/kubeadm validate -no-color`; ran targeted `rg` tag review and `git diff --check -- infra/terraform/kubeadm/main.tf`.
+- Result: PASS — Terraform format and validation succeeded; targeted whitespace check exited 0. No plan, apply, AWS CLI/SDK call, publish, or deployment was performed.
+- Problem: Terraform's Bastion Session Manager role policy allows sessions to cluster nodes only when instances have `Project`, `DeploymentSession`, and `Role` tags, but the Bastion/control-plane/worker EC2 resource tags previously contained only `Name` and `Role`. The policy would deny its intended sessions. Other static blockers remain: disabled NAT leaves private hosts without package/SSM/ECR egress absent another route; ingress controller/ALB target ownership is inconsistent; current workflow is build/test-only.
+- Resolution/next action: Added `Project`, `DeploymentSession`, and `Owner` tags to all three EC2 resource tag maps, retaining their `Name` and `Role` tags. This makes EC2 tags consistent with the scoped SSM IAM conditions and deployment identification requirements. Remaining networking/ingress/CI blockers need separate design work and eventual exact AWS approval.
+- Files changed: `infra/terraform/kubeadm/main.tf`; this individual report.
+- Dependencies: AWS deployment remains gated by account-specific Free Tier usage evidence and exact-operation authorization under `AGENTS.md`.
+
+## Entry — 2026-12-07T13:13:20+02:00
+
+- Agent: `cloud_impl_audit`
+- Task: Replace the conflicting cloud ALB Ingress ownership with one Argo-managed Kubernetes ingress controller that matches the existing Terraform ALB target group.
+- Files inspected: `infra/terraform/kubeadm/main.tf`, `deploy/helm/cloud/ras-apis/*`, `deploy/helm/cloud/argocd/applications/*`, `deploy/helm/cloud/argocd/application.yaml`, `ansible/cloud/site.yml`, `ansible/cloud/README.md`, `deploy/helm/cloud/README.md`.
+- Actions/commands: Read the gated Terraform listener/target-group rules and current chart/Argo bootstrap sequence; added Argo child Application for Traefik chart `42.4.3`; rendered the pinned upstream chart; ran `helm lint` for all five local cloud charts; ran `helm template` for the API and Argo applications charts; parsed all three rendered YAML outputs with Python/PyYAML; asserted NodePort, health-check route, IngressClass, and Argo sync-wave wiring; searched cloud Helm/Ansible docs/config for stale ALB-controller assumptions; ran scoped `git diff --check`.
+- Result: PASS — all five local cloud Helm charts lint; API and Argo templates render and YAML parses; Traefik chart renders a NodePort Service on HTTP `30080`, `IngressClass traefik`, `/healthz` route to `ping@internal`, and matching container readiness/liveness probes on port 8000; API Ingress class is `traefik` and contains no ALB annotations; Argo sync wave for ingress controller precedes API Application. No Terraform plan, AWS CLI/SDK operation, Helm install/upgrade, or cluster sync was run.
+- Problem: The API chart had AWS Load Balancer Controller annotations with IP targets while Terraform already owned an ALB targeting worker instance NodePort `30080`; no such controller was installed. The ALB target group health path `/healthz` also needed an explicit successful route. The first custom assertion failed only because it compared the IngressRoute match without its literal backticks; inspected the rendered CRD and corrected the assertion to check the route path substring, which passed.
+- Resolution/next action: Removed ALB annotations from the API Ingress and made its `traefik` class explicit. Added a pinned Traefik Argo child Application in namespace `ingress-system`, with NodePort `30080`, disabled websecure Service exposure (TLS is terminated by the Terraform ALB), and a `/healthz` ping route plus matching pod probes. Updated cloud deployment notes to describe the actual ownership and health path.
+- Files changed: `deploy/helm/cloud/ras-apis/values.yaml`, `deploy/helm/cloud/ras-apis/templates/ingress.yaml`, `deploy/helm/cloud/argocd/applications/templates/ingress-controller.yaml`, `deploy/helm/cloud/README.md`, `ansible/cloud/README.md`, this individual report.
+- Remaining gates: Chart rendering does not prove Argo can fetch the chart, CRDs establish successfully, the ALB target becomes healthy, DNS/TLS/browser integration works, or the application runs. ALB/account eligibility, exact AWS operation approval, private host egress, image publishing, and cluster runtime remain separate blockers.

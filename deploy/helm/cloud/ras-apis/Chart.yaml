@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ras-cloud-apis
+description: Cloud kubeadm Go APIs; requires externally provisioned shared PostgreSQL
+type: application
+version: 0.1.0

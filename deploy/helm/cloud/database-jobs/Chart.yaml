@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ras-cloud-database-jobs
+description: Cloud PostgreSQL role bootstrap and centralized Goose migrations
+type: application
+version: 0.1.0

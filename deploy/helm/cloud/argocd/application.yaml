@@ -1,0 +1,25 @@
+# The source repository is public. Verify account/region Free Tier eligibility and remaining aggregate usage before provisioning.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ras-cloud-root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/NorthstarEngineering/RAS-Backend.git
+    targetRevision: main
+    path: deploy/helm/cloud/argocd/applications
+    helm:
+      values: |
+        gitRepositoryURL: https://github.com/NorthstarEngineering/RAS-Backend.git
+        targetRevision: main
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

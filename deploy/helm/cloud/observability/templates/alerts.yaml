@@ -1,0 +1,19 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ras-api-health
+  namespace: {{ .Values.namespace }}
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: ras.api.health
+      rules:
+        - alert: RasApiHealthProbeFailing
+          expr: probe_success{service=~"auth-api|branch-api|attendance-api|central-kitchen-supply|menu-api|sales-api|cost-api|transfer-api|reports-api|inventory-api"} == 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "RAS API health probe is failing for {{ "{{" }} $labels.service {{ "}}" }}"
+            description: "The internal health endpoint has failed for at least two minutes."
