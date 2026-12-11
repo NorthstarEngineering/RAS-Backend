@@ -124,7 +124,7 @@ jobs:
           missing = [action for action in required if not any(fnmatch.fnmatchcase(action.lower(), pattern.lower()) for pattern in granted)]
           if missing:
               print("Terraform role is missing required RAS-development teardown actions:", file=sys.stderr)
-              print("\\n".join(f"- {action}" for action in missing), file=sys.stderr)
+              print("\n".join(f"- {action}" for action in missing), file=sys.stderr)
               sys.exit("Refusing to modify deletion protection or start a destroy plan. Apply the scoped bootstrap IAM policy update first.")
           print("Live Terraform-role action preflight passed. Resource ARN and ownership checks still run before destroy.")
           PY
