@@ -31,7 +31,7 @@ Run `make check vet test build`. Run `make integration` with the Compose databas
 
 ## Git and AWS boundaries
 
-The original three Git histories are preserved locally under `.git-preservation/` and excluded from this repository. The monorepo uses the `NorthstarEngineering/RAS-Backend` GitHub repository. Changes are organized as stacked feature branches and should be merged through pull requests in dependency order. Terraform contains development definitions only; no AWS infrastructure has been applied. Do not apply/destroy infrastructure or reset shared development data without explicit approval.
+The original three Git histories are preserved locally under `.git-preservation/` and excluded from this repository. The monorepo uses the `NorthstarEngineering/RAS-Backend` GitHub repository. Changes are organized as stacked feature branches and should be merged through pull requests in dependency order. AWS development infrastructure has been applied previously. The 2026-12-11 termination workflow failed during Terraform destroy because the GitHub Terraform role lacked several delete permissions; the AWS stack may therefore be partially destroyed. Treat the current AWS resource state and API endpoint as unverified until a fresh Terraform plan and successful post-destroy checks complete. Do not assume the stack is fully gone or fully running.
 
 ## AWS administrative shell
 
@@ -44,7 +44,7 @@ For the eu-west-3 deployment, Terraform authorizes the AWS EC2 Instance
 Connect range `35.180.112.80/29` on port 22. The development tfvars example
 selects the existing `depi-task` EC2 key pair. Keep its private `.pem` file
 only on the authorized laptop (for this workspace it is expected at
-`C:\\Users\\myfin\\.ssh\\depi-task.pem`); never commit, upload, or place it
+`C:\Users\myfin\.ssh\depi-task.pem`); never commit, upload, or place it
 in GitHub Actions artifacts. Direct SSH additionally requires setting
 `ssh_allowed_cidr` to the laptop current public IPv4 `/32`; otherwise use SSM
 or EC2 Instance Connect. Session Manager remains available through the
