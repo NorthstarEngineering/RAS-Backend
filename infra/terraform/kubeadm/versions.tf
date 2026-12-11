@@ -20,7 +20,6 @@ provider "aws" {
       DeploymentSession = var.deployment_session_id
       Owner             = var.deployment_owner
       Environment       = "temporary"
-      CostGate          = "FREE-TIER-REVIEW-REQUIRED"
       ManagedBy         = "Terraform"
     }
   }
