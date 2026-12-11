@@ -8,6 +8,16 @@ output "application_load_balancer_dns" {
   description = "HTTPS application endpoint hostname only when the ALB is enabled after Free Tier coverage verification."
 }
 
+output "control_plane_instance_id" {
+  value       = var.enable_cluster_compute ? aws_instance.control_plane[0].id : "DISABLED"
+  description = "Control-plane EC2 instance ID for SSM bootstrap and lifecycle operations."
+}
+
+output "worker_instance_ids" {
+  value       = [for worker in aws_instance.workers : worker.id]
+  description = "Worker EC2 instance IDs for SSM bootstrap and lifecycle operations."
+}
+
 output "private_control_plane_ip" {
   value       = var.enable_cluster_compute ? aws_instance.control_plane[0].private_ip : "DISABLED — EC2 cost gate is off"
   description = "Private Kubernetes API host only when cluster compute is enabled after Free Tier coverage verification."
