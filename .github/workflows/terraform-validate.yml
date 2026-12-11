@@ -24,7 +24,7 @@ jobs:
         with:
           terraform_version: 1.10.5
       - name: Check Terraform formatting
-        run: terraform -chdir=infra/terraform fmt -check -recursive
+        run: terraform -chdir=infra/terraform fmt -diff -check -recursive
       - name: Initialize without remote state
         run: terraform -chdir=infra/terraform/dev init -backend=false
       - name: Validate infrastructure configuration
