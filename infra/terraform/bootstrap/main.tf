@@ -115,7 +115,7 @@ resource "aws_iam_role_policy" "github_terraform" {
         Resource = [
           "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subnet/*",
           "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:route-table/*",
-          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/*",\n          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*",
         ]
         Condition = merge(local.resource_region_condition, local.project_tag_condition)
       },
@@ -312,7 +312,7 @@ resource "aws_iam_role_policy" "github_terraform" {
         Sid    = "DestroyTaggedProjectComputeAndNetworking"
         Effect = "Allow"
         Action = [
-          "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteRouteTable",
+          "ec2:TerminateInstances", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteRouteTable",
           "ec2:DeleteInternetGateway", "ec2:DetachInternetGateway", "ec2:DeleteVpc",
           "ec2:DeleteNetworkInterface", "ec2:DeleteRoute", "ec2:RevokeSecurityGroupEgress",
           "ec2:RevokeSecurityGroupIngress", "ec2:DisassociateRouteTable"
