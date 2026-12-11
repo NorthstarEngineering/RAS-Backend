@@ -102,9 +102,9 @@ resource "aws_iam_role_policy" "github_terraform" {
         Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:vpc/*"
         Condition = {
           StringEquals = {
-            "aws:RequestedRegion"              = var.aws_region
-            "ec2:ResourceTag/Project"          = "RAS-backend"
-            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
+            "aws:RequestedRegion"                = var.aws_region
+            "ec2:ResourceTag/Project"            = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession"  = "ras-dev"
           }
         }
       },
@@ -315,7 +315,7 @@ resource "aws_iam_role_policy" "github_terraform" {
           "ec2:TerminateInstances", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteRouteTable",
           "ec2:DeleteInternetGateway", "ec2:DetachInternetGateway", "ec2:DeleteVpc",
           "ec2:DeleteNetworkInterface", "ec2:DeleteRoute", "ec2:RevokeSecurityGroupEgress",
-          "ec2:RevokeSecurityGroupIngress", "ec2:DisassociateRouteTable"
+          "ec2:RevokeSecurityGroupIngress", "ec2:DisassociateRouteTable",
         ]
         Resource = [
           "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/*",
@@ -325,7 +325,7 @@ resource "aws_iam_role_policy" "github_terraform" {
           "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:route-table/*",
           "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:internet-gateway/*",
           "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:vpc/*",
-          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:network-interface/*"
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:network-interface/*",
         ]
         Condition = {
           StringEquals = {
