@@ -101,7 +101,7 @@ if [[ "$operation" == "migrate" ]]; then
   docker run --rm --network host --env-file "$secret_dir/goose.env" "$image" -dir /migrations up
   # Apply idempotent development fixtures only after the schema exists. The SQL
   # guard requires both restaurant_db and app.environment=development.
-  PGOPTIONS="-c app.environment=development" docker run --rm --network host \\
+  docker run --rm --network host -e PGOPTIONS="-c app.environment=development" \\
     --env-file "$secret_dir/migration.env" --entrypoint psql "$image" \\
     -v ON_ERROR_STOP=1 -f /database/seeds/dev.sql
   rm -f "$secret_dir/migration.env" "$secret_dir/goose.env"
