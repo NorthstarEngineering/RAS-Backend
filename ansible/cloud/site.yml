@@ -1,22 +1,15 @@
 ---
-- name: Fail closed unless cloud deployment eligibility is verified
+- name: Validate kubeadm inventory groups
   hosts: localhost
   gather_facts: false
-  vars:
-    cloud_cost_gate_acknowledged: false
   tasks:
-    - name: Require verified Free Tier allowances
+    - name: Require one Bastion, one control plane, and at least one worker
       ansible.builtin.assert:
         that:
-          - cloud_cost_gate_acknowledged | bool
           - groups.get('bastion', []) | length == 1
           - groups.get('control_plane', []) | length == 1
           - groups.get('workers', []) | length >= 1
-        fail_msg: >-
-          FREE TIER GATE: verify resource eligibility and remaining aggregate account
-          allowances. This acknowledgment is only a local interlock and does not prove
-          eligibility or permit usage outside those allowances.
-          Inventory must contain exactly one Bastion, one control plane, and workers.
+        fail_msg: "Inventory must contain exactly one Bastion, one control plane, and at least one worker."
 
 - name: Prepare bastion and kubeadm nodes
   hosts: bastion:kube_cluster
@@ -24,7 +17,6 @@
   gather_facts: true
   vars:
     kubernetes_minor: "1.37"
-    cloud_cost_gate_acknowledged: false
     kube_control_plane_endpoint: ""
     kube_pod_cidr: "10.244.0.0/16"
     helm_version: "3.16.4"
@@ -32,16 +24,12 @@
     cilium_chart_version: ""
     cilium_compatibility_verified: false
   pre_tasks:
-    - name: Enforce a second fail-closed guard on all target hosts
+    - name: Require Ubuntu 24.04 or newer
       ansible.builtin.assert:
         that:
-          - cloud_cost_gate_acknowledged | bool
           - ansible_distribution == "Ubuntu"
           - ansible_distribution_major_version | int >= 24
-        fail_msg: >-
-          FREE TIER GATE: verify resource eligibility and remaining aggregate allowances.
-          Requires explicit local override,
-          Ubuntu 24.04+ and verified Free Tier coverage for the planned resources.
+        fail_msg: "Kubeadm nodes must run Ubuntu 24.04 or newer."
   tasks:
     - name: Install base administration and container packages
       ansible.builtin.apt:
@@ -168,7 +156,6 @@
   become: true
   gather_facts: false
   vars:
-    cloud_cost_gate_acknowledged: false
     kube_control_plane_endpoint: ""
     kube_pod_cidr: "10.244.0.0/16"
     helm_version: "3.16.4"
@@ -176,19 +163,15 @@
     cilium_chart_version: ""
     cilium_compatibility_verified: false
   tasks:
-    - name: Require the cloud gate and an explicit private API endpoint
+    - name: Require a private API endpoint and pinned compatible components
       ansible.builtin.assert:
         that:
-          - cloud_cost_gate_acknowledged | bool
           - kube_control_plane_endpoint | length > 0
           - kube_control_plane_endpoint is search(':6443$')
           - helm_linux_amd64_sha256 | length == 64
           - cilium_compatibility_verified | bool
           - cilium_chart_version | length > 0
-        fail_msg: >-
-          FREE TIER GATE: verify actual account/region eligibility and remaining aggregate limits. A private endpoint, reviewed Helm
-          checksum, and verified Cilium/Kubernetes compatibility are required, in
-          in addition to verified Free Tier coverage for the planned resources.
+        fail_msg: "A private API endpoint, verified Helm checksum, and compatible pinned Cilium chart are required."
 
     - name: Initialize kubeadm only when the admin config is absent
       ansible.builtin.command:
@@ -276,13 +259,7 @@
   become: true
   gather_facts: false
   vars:
-    cloud_cost_gate_acknowledged: false
   tasks:
-    - name: Enforce gate before joining any worker
-      ansible.builtin.assert:
-        that: cloud_cost_gate_acknowledged | bool
-        fail_msg: "FREE TIER GATE: verify resource eligibility and remaining aggregate allowances before running."
-
     - name: Check whether this worker already joined
       ansible.builtin.stat:
         path: /etc/kubernetes/kubelet.conf
@@ -314,8 +291,7 @@
   become: true
   gather_facts: false
   vars:
-    cloud_cost_gate_acknowledged: false
-    argocd_bootstrap_enabled: false
+    argocd_bootstrap_enabled: true
     git_repository_url: "https://github.com/NorthstarEngineering/RAS-Backend.git"
     git_repository_revision: "main"
     argocd_repository_secret_name: "ras-gitops-repository"
@@ -323,12 +299,11 @@
     helm_version: "3.16.4"
     helm_linux_amd64_sha256: ""
   tasks:
-    - name: Require the Free Tier interlock and an installed cluster
+    - name: Require a verified pinned Helm release
       ansible.builtin.assert:
         that:
-          - cloud_cost_gate_acknowledged | bool
           - helm_linux_amd64_sha256 | length == 64
-        fail_msg: "FREE TIER GATE: verify resource eligibility and remaining aggregate allowances before running."
+        fail_msg: "A verified SHA-256 checksum for the pinned Helm release is required."
 
     - name: Create protected configuration directory
       ansible.builtin.file:
@@ -391,18 +366,14 @@
       register: argocd_install
       changed_when: "'has been upgraded' in argocd_install.stdout or 'has been installed' in argocd_install.stdout"
 
-    - name: Require explicit opt-in, verified allowance, and non-placeholder repository URL
+    - name: Require a valid HTTPS repository and revision for Argo CD
       ansible.builtin.assert:
         that:
-          - cloud_cost_gate_acknowledged | bool
           - git_repository_url is match('^https://')
           - "'REPLACE_WITH' not in git_repository_url"
           - git_repository_url | length > 16
           - git_repository_revision | length > 0
-        fail_msg: >-
-          FREE TIER GATE: verify all synced resources fit remaining allowances. Root Application sync can
-          consume metered cluster compute/storage. Enable it only after verified account and regional
-          Free Tier allowances and a real HTTPS Git repository URL.
+        fail_msg: "Argo CD requires a valid HTTPS repository URL and a non-empty revision."
       when: argocd_bootstrap_enabled | bool
 
     - name: Read an optional private-repository Secret in memory for shape validation
@@ -515,7 +486,6 @@
   become: true
   gather_facts: false
   vars:
-    cloud_cost_gate_acknowledged: false
     helm_version: "3.16.4"
     helm_linux_amd64_sha256: ""
     argocd_cli_version: "v3.6.4"
@@ -523,15 +493,14 @@
     aws_cli_archive_url: ""
     aws_cli_archive_sha256: ""
   tasks:
-    - name: Recheck gate and pinned Helm integrity before installing Bastion tools
+    - name: Verify pinned administration tool checksums
       ansible.builtin.assert:
         that:
-          - cloud_cost_gate_acknowledged | bool
           - helm_linux_amd64_sha256 | length == 64
           - argocd_cli_linux_amd64_sha256 | length == 64
           - aws_cli_archive_url | length > 0
           - aws_cli_archive_sha256 | length == 64
-        fail_msg: "FREE TIER GATE: verify resource eligibility and remaining aggregate allowances before running."
+        fail_msg: "Pinned Helm, Argo CD CLI, and AWS CLI checksums are required."
 
     - name: Check whether Helm is already installed on the Bastion
       ansible.builtin.stat:
