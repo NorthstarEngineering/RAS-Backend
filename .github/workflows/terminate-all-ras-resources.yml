@@ -1,0 +1,194 @@
+name: Terminate all RAS development resources
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Dry-run inventories resources and creates a destroy plan; destroy requires confirmation.
+        required: true
+        type: choice
+        default: dry-run
+        options: [dry-run, destroy]
+      confirm_destroy:
+        description: Type DESTROY ALL RAS DEVELOPMENT RESOURCES
+        required: false
+        type: string
+      confirm_database_data_loss:
+        description: If RDS is included, type DELETE ALL RAS DEVELOPMENT DATABASE DATA
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ras-development-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  inventory-and-terminate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: development-publish
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${ vars.AWS_REGION || 'eu-west-3' }
+      TF_VAR_aws_region: ${ vars.AWS_REGION || 'eu-west-3' }
+      TF_VAR_app_secret_json: ${ secrets.TF_VAR_APP_SECRET_JSON }
+      TF_VAR_database_master_password: ${ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }
+      STATE_BUCKET: ras-backend-tfstate-109573999710-eu-west-3
+      STATE_KEY: ras-backend/dev/terraform.tfstate
+      EXPECTED_ACCOUNT: '109573999710'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${ github.sha }
+
+      - name: Validate target and confirmations
+        env:
+          OPERATION: ${ inputs.operation }
+          CONFIRM_DESTROY: ${ inputs.confirm_destroy }
+          AWS_ROLE: ${ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }
+          APP_SECRET: ${ secrets.TF_VAR_APP_SECRET_JSON }
+          DB_PASSWORD: ${ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$AWS_REGION" = eu-west-3 || { echo "Unexpected region; refusing." >&2; exit 1; }
+          test -n "$AWS_ROLE" || { echo "Missing AWS role configuration." >&2; exit 1; }
+          test -n "$APP_SECRET" || { echo "Missing application secret." >&2; exit 1; }
+          test -n "$DB_PASSWORD" || { echo "Missing database password." >&2; exit 1; }
+          if [ "$OPERATION" = destroy ]; then
+            test "$CONFIRM_DESTROY" = "DESTROY ALL RAS DEVELOPMENT RESOURCES" || {
+              echo "Destroy confirmation did not match." >&2; exit 1;
+            }
+          elif [ "$OPERATION" != dry-run ]; then
+            echo "Unsupported operation." >&2; exit 1
+          fi
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.0
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }
+          aws-region: ${ env.AWS_REGION }
+
+      - name: Verify account and state backend
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          test "$account" = "$EXPECTED_ACCOUNT" || { echo "Unexpected AWS account $account." >&2; exit 1; }
+          aws s3api head-bucket --bucket "$STATE_BUCKET"
+          echo "Verified account $account, region $AWS_REGION."
+
+      - name: Inventory RAS-tagged resources
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          aws resourcegroupstaggingapi get-resources --region "$AWS_REGION" \
+            --tag-filters Key=Project,Values=RAS-backend --output json > reports/tagged-resources.json
+          python - <<'PY'
+          import json
+          data = json.load(open("reports/tagged-resources.json", encoding="utf-8"))
+          rows = []
+          for item in data.get("ResourceTagMappingList", []):
+              tags = {x["Key"]: x["Value"] for x in item.get("Tags", [])}
+              if tags.get("DeploymentSession") == "ras-dev":
+                  rows.append((item.get("ResourceARN", ""), tags.get("Owner", "not set")))
+          with open("reports/resource-inventory.md", "w", encoding="utf-8") as f:
+              f.write("# RAS resource inventory\n\n")
+              f.write(f"Found {len(rows)} resources tagged Project=RAS-backend and DeploymentSession=ras-dev.\n\n")
+              f.write("| Resource ARN | Owner |\n|---|---|\n")
+              for arn, owner in sorted(rows):
+                  f.write(f"| `{arn}` | `{owner}` |\n")
+          print(f"Found {len(rows)} matching tagged resources.")
+          PY
+
+      - name: Initialize Terraform and create reviewed destroy plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra/terraform/dev init -backend=false -input=false
+          terraform -chdir=infra/terraform/dev validate -no-color
+          terraform -chdir=infra/terraform/dev init -input=false -reconfigure \
+            -backend-config="bucket=$STATE_BUCKET" \
+            -backend-config="key=$STATE_KEY" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+          terraform -chdir=infra/terraform/dev state list > reports/terraform-state-before.txt
+          test -s reports/terraform-state-before.txt || { echo "Dedicated RAS state is empty." >&2; exit 1; }
+          terraform -chdir=infra/terraform/dev plan -destroy -input=false -no-color \
+            -lock-timeout=5m -var="protect_database=false" -out="$RUNNER_TEMP/ras-destroy.tfplan"
+          terraform -chdir=infra/terraform/dev show -json "$RUNNER_TEMP/ras-destroy.tfplan" > "$RUNNER_TEMP/ras-destroy.json"
+
+      - name: Enforce ownership and data-loss confirmations
+        env:
+          OPERATION: ${ inputs.operation }
+          CONFIRM_DATABASE: ${ inputs.confirm_database_data_loss }
+        run: |
+          set -euo pipefail
+          python - "$RUNNER_TEMP/ras-destroy.json" "$OPERATION" "$CONFIRM_DATABASE" <<'PY'
+          import json, sys
+          plan = json.load(open(sys.argv[1], encoding="utf-8"))
+          operation, confirmation = sys.argv[2], sys.argv[3]
+          deletes = [x for x in plan.get("resource_changes", []) if "delete" in x.get("change", {}).get("actions", [])]
+          rejected, rds = [], []
+          for item in deletes:
+              address, kind = item.get("address", "?"), item.get("type", "")
+              before = item.get("change", {}).get("before") or {}
+              tags = before.get("tags_all") or before.get("tags") or {}
+              if kind == "aws_s3_bucket" or "terraform_state" in address:
+                  rejected.append(f"Refusing to delete Terraform state backend: {address}")
+                  continue
+              if not address.startswith(("module.network.", "module.database.", "module.application.", "aws_")):
+                  rejected.append(f"Resource outside approved RAS state: {address}")
+              if tags and (tags.get("Project") != "RAS-backend" or tags.get("DeploymentSession") != "ras-dev"):
+                  rejected.append(f"Unexpected ownership tags: {address}")
+              if kind == "aws_db_instance":
+                  rds.append(address)
+          if rejected:
+              sys.exit("\n".join(rejected))
+          if not deletes:
+              sys.exit("No resources found in the dedicated Terraform state.")
+          if rds and operation == "destroy" and confirmation != "DELETE ALL RAS DEVELOPMENT DATABASE DATA":
+              sys.exit("RDS deletion requires separate database-data-loss confirmation.")
+          print(f"Validated {len(deletes)} deletions in the dedicated RAS Terraform state.")
+          if rds:
+              print("WARNING: RDS and all database data are included.")
+          if operation == "dry-run":
+              print("DRY RUN ONLY: nothing will be deleted.")
+          PY
+
+      - name: Apply the reviewed destroy plan
+        if: inputs.operation == 'destroy'
+        working-directory: infra/terraform/dev
+        run: terraform apply -input=false -auto-approve "$RUNNER_TEMP/ras-destroy.tfplan"
+
+      - name: Verify stack removed and retain Terraform state backend
+        if: inputs.operation == 'destroy'
+        working-directory: infra/terraform/dev
+        run: |
+          set -euo pipefail
+          aws s3api head-bucket --bucket "$STATE_BUCKET"
+          terraform state list > "$RUNNER_TEMP/state-after.txt"
+          if [ -s "$RUNNER_TEMP/state-after.txt" ]; then
+            cat "$RUNNER_TEMP/state-after.txt"
+            echo "Terraform still tracks resources; cleanup incomplete." >&2
+            exit 1
+          fi
+          echo "Terraform-managed RAS resources removed. State bucket retained."
+
+      - name: Upload termination evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ras-complete-termination-report-${ github.run_id }
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 30
