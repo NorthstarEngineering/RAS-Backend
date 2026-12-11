@@ -88,6 +88,46 @@ jobs:
           bucket="ras-backend-tfstate-109573999710-${AWS_REGION}"
           aws s3api head-bucket --bucket "$bucket" || { echo 'Deployment state bucket is missing; refusing to infer an empty deployment.' >&2; exit 1; }
           echo "bucket=$bucket" >> "$GITHUB_ENV"
+      - name: Preflight live Terraform-role teardown permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          aws iam get-role-policy \
+            --role-name ras-backend-dev-github-terraform \
+            --policy-name ras-backend-dev-terraform-deploy \
+            --query PolicyDocument --output json > "$RUNNER_TEMP/ras-terraform-role-policy.json"
+          python - "$RUNNER_TEMP/ras-terraform-role-policy.json" <<'PY'
+          import fnmatch, json, sys
+          document = json.load(open(sys.argv[1], encoding="utf-8"))
+          statements = document.get("Statement", [])
+          if isinstance(statements, dict):
+              statements = [statements]
+          granted = []
+          for statement in statements:
+              if statement.get("Effect") != "Allow":
+                  continue
+              actions = statement.get("Action", [])
+              if isinstance(actions, str):
+                  actions = [actions]
+              granted.extend(actions)
+          required = [
+              "ecr:DeleteLifecyclePolicy", "ecr:DeleteRepository",
+              "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:DetachRolePolicy",
+              "iam:DeleteInstanceProfile", "iam:RemoveRoleFromInstanceProfile",
+              "ssm:DeleteParameter", "rds:DeleteDBInstance", "rds:DeleteDBSubnetGroup",
+              "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteRouteTable",
+              "ec2:DeleteInternetGateway", "ec2:DetachInternetGateway", "ec2:DeleteVpc",
+              "ec2:DeleteNetworkInterface", "ec2:DeleteRoute",
+              "ec2:RevokeSecurityGroupIngress", "ec2:RevokeSecurityGroupEgress",
+              "ec2:DisassociateRouteTable", "lambda:DeleteFunction", "apigateway:DELETE"
+          ]
+          missing = [action for action in required if not any(fnmatch.fnmatchcase(action.lower(), pattern.lower()) for pattern in granted)]
+          if missing:
+              print("Terraform role is missing required RAS-development teardown actions:", file=sys.stderr)
+              print("\\n".join(f"- {action}" for action in missing), file=sys.stderr)
+              sys.exit("Refusing to modify deletion protection or start a destroy plan. Apply the scoped bootstrap IAM policy update first.")
+          print("Live Terraform-role action preflight passed. Resource ARN and ownership checks still run before destroy.")
+          PY
       - name: Disable RDS deletion protection after ownership verification
         if: ${{ inputs.operation == 'destroy' }}
         shell: bash
