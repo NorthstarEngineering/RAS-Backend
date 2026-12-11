@@ -292,6 +292,7 @@ resource "aws_iam_instance_profile" "bastion" {
 resource "aws_instance" "bastion" {
   count                       = var.enable_cluster_compute ? 1 : 0
   ami                         = var.ami_id
+  key_name                    = var.key_pair_name
   instance_type               = var.instance_types.bastion
   subnet_id                   = aws_subnet.private["0"].id
   vpc_security_group_ids      = [aws_security_group.bastion.id]
@@ -326,6 +327,7 @@ resource "aws_instance" "bastion" {
 resource "aws_instance" "control_plane" {
   count                       = var.enable_cluster_compute ? 1 : 0
   ami                         = var.ami_id
+  key_name                    = var.key_pair_name
   instance_type               = var.instance_types.control_plane
   subnet_id                   = aws_subnet.private["0"].id
   vpc_security_group_ids      = [aws_security_group.kubernetes_nodes.id]
@@ -360,6 +362,7 @@ resource "aws_instance" "control_plane" {
 resource "aws_instance" "workers" {
   count                       = var.enable_cluster_compute ? var.worker_count : 0
   ami                         = var.ami_id
+  key_name                    = var.key_pair_name
   instance_type               = var.instance_types.worker
   subnet_id                   = aws_subnet.private[tostring(count.index % length(var.private_subnet_cidrs))].id
   vpc_security_group_ids      = [aws_security_group.kubernetes_nodes.id]
@@ -398,7 +401,7 @@ resource "aws_lb" "application" {
   load_balancer_type = "application"
   subnets            = [for subnet in aws_subnet.public : subnet.id]
   security_groups    = [aws_security_group.application_alb.id]
-  tags               = { Name = "${var.name_prefix}-app", CostGate = "FREE-TIER-REVIEW-REQUIRED" }
+  tags               = { Name = "${var.name_prefix}-app" }
 }
 
 resource "aws_lb_target_group" "ingress" {
@@ -463,7 +466,7 @@ resource "aws_ecr_repository" "service" {
   image_tag_mutability = "IMMUTABLE"
   image_scanning_configuration { scan_on_push = true }
   encryption_configuration { encryption_type = "AES256" }
-  tags = { Name = each.value, CostGate = "FREE-TIER-REVIEW-REQUIRED" }
+  tags = { Name = each.value }
 }
 
 resource "aws_ecr_lifecycle_policy" "service" {
