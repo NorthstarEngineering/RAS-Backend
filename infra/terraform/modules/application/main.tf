@@ -7,8 +7,9 @@ locals {
 resource "aws_ecr_repository" "this" {
   for_each = local.repository_names
   name     = each.value
-  # Keep repositories and image history protected from accidental Terraform destroy.
-  force_delete         = false
+  # The dedicated RAS termination workflow explicitly destroys these repositories.
+  # Allow Terraform to remove their images as part of the confirmed stack teardown.
+  force_delete         = true
   image_tag_mutability = "IMMUTABLE"
   image_scanning_configuration { scan_on_push = false }
   encryption_configuration { encryption_type = "AES256" }
