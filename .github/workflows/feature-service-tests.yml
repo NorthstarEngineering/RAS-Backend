@@ -25,11 +25,29 @@ jobs:
         run: |
           set -uo pipefail
           status=0
+          module_count=0
           while IFS= read -r module; do
             dir="$(dirname "$module")"
+            module_count=$((module_count + 1))
             echo "=== $dir ==="
-            (cd "$dir" && gofmt -w $(find . -name '*.go') && go vet ./... && go test ./... -cover)
+            (
+              cd "$dir"
+              mapfile -t go_files < <(find . -type f -name '*.go' | sort)
+              if ((${#go_files[@]})); then
+                unformatted="$(gofmt -l "${go_files[@]}")"
+                if [ -n "$unformatted" ]; then
+                  printf 'Go files need formatting (CI will not rewrite source):\n%s\n' "$unformatted"
+                  exit 1
+                fi
+              fi
+              go vet ./...
+              go test ./... -cover
+            )
             result=$?
             if [ "$result" -ne 0 ]; then status=1; fi
-          done < <(find services -name go.mod | sort)
+          done < <(find services -name go.mod -not -path '*/.tools/*' | sort)
+          if [ "$module_count" -eq 0 ]; then
+            echo 'No Go modules were found under services/.' >&2
+            exit 1
+          fi
           exit "$status"
