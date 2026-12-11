@@ -15,6 +15,21 @@ The currently implemented GitHub deployment workflow is the EC2 + Docker + priva
 
 The migration runner now packages `database/seeds/dev.sql`. The deploy helper passes `PGOPTIONS=-c app.environment=development` into the psql container, so the seed's own database-name and environment guards are enforced by PostgreSQL. The SQL fixture is idempotent. CEO provisioning is deliberately separate: Auth's `SeedCEO` startup bootstrap hashes the supplied `SEED_CEO_PASSWORD` and creates the CEO only when no CEO exists. The password is never placed in SQL or Git.
 
+## Repair the failed termination role before retrying
+
+The termination attempt on 2026-12-11 passed account, state-backend, RDS ownership, destroy-plan, and resource-ownership checks, but Terraform apply failed because the live `ras-backend-dev-github-terraform` inline policy did not authorize several delete operations. The role policy is managed separately by `infra/terraform/bootstrap`, not by the application Terraform state. The application destroy workflow cannot grant itself IAM permissions.
+
+A principal with the required IAM administration rights must first apply the updated, narrowly scoped bootstrap policy. From the repository root in PowerShell, using the authorized `terraform` AWS profile:
+
+```powershell
+terraform -chdir=infra/terraform/bootstrap init -backend-config="bucket=ras-backend-tfstate-109573999710-eu-west-3" -backend-config="region=eu-west-3" -backend-config="profile=terraform"
+terraform -chdir=infra/terraform/bootstrap plan -var="aws_region=eu-west-3"
+# Review the plan: it must update only the RAS GitHub Terraform role policy.
+terraform -chdir=infra/terraform/bootstrap apply -var="aws_region=eu-west-3"
+```
+
+Do not apply if the plan changes the shared OIDC provider or Terraform state bucket. The updated termination workflow reads the live inline policy and checks required delete action names before it changes RDS deletion protection or starts a destroy. After the bootstrap policy is updated, rerun the termination workflow on `main` with both exact confirmations. It always creates a fresh plan from the current remote state, so it can continue cleaning up resources left behind by a partially failed apply. Confirm the post-destroy state check and artifact report succeed before starting the rebuild.
+
 ## Required development secrets
 
 The GitHub `development-publish` environment must contain the existing required secrets and variables:
