@@ -41,10 +41,14 @@ database-password parameter, and the application security group is already
 allowed to connect to RDS on port 5432.
 
 For the eu-west-3 deployment, Terraform authorizes the AWS EC2 Instance
-Connect range `35.180.112.80/29` on port 22. Set `ssh_allowed_cidr` to your
-current public IP as a `/32` and optionally set `ssh_key_name` to an existing
-EC2 key pair if you also want direct SSH. Session Manager remains available
-through the instance profile.
+Connect range `35.180.112.80/29` on port 22. The development tfvars example
+selects the existing `depi-task` EC2 key pair. Keep its private `.pem` file
+only on the authorized laptop (for this workspace it is expected at
+`C:\\Users\\myfin\\.ssh\\depi-task.pem`); never commit, upload, or place it
+in GitHub Actions artifacts. Direct SSH additionally requires setting
+`ssh_allowed_cidr` to the laptop current public IPv4 `/32`; otherwise use SSM
+or EC2 Instance Connect. Session Manager remains available through the
+instance profile.
 
 After connecting to the instance, run:
 
