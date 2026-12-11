@@ -130,6 +130,19 @@ jobs:
             -var="protect_database=false" \
             -out="$RUNNER_TEMP/ras-dev-destroy.tfplan"
           terraform show -json "$RUNNER_TEMP/ras-dev-destroy.tfplan" > "$RUNNER_TEMP/ras-dev-destroy.json"
+          mkdir -p reports
+          python - "$RUNNER_TEMP/ras-dev-destroy.json" reports/termination-inventory.txt <<'PY'
+          import json, sys
+          plan = json.load(open(sys.argv[1], encoding="utf-8"))
+          changes = [x for x in plan.get("resource_changes", []) if "delete" in x.get("change", {}).get("actions", [])]
+          with open(sys.argv[2], "w", encoding="utf-8") as report:
+              report.write("# RAS development termination inventory\\n\\n")
+              report.write(f"Planned resource deletions: {len(changes)}\\n\\n")
+              for item in sorted(changes, key=lambda x: x.get("address", "")):
+                  actions = ", ".join(item.get("change", {}).get("actions", []))
+                  report.write(f"- {item.get('address', '?')} ({item.get('type', '?')}): {actions}\\n")
+          print(f"Wrote termination inventory for {len(changes)} Terraform-managed resources.")
+          PY
       - name: Enforce isolated Terraform-state ownership and retain shared state
         id: safety
         env:
@@ -210,13 +223,20 @@ jobs:
             echo "- Operation: ${{ inputs.operation }}"
             echo "- Commit: $GITHUB_SHA"
             echo "- Region: ${AWS_REGION:-not verified}"
-            echo '- Existing AWS resources outside the isolated Terraform state were not targeted.'
-            echo '- Terraform state bucket and history are retained.'
+            echo '- Scope: every resource included in the dedicated RAS development Terraform state, subject to the ownership checks.'
+            echo '- Terraform state bucket and history are retained for audit/recovery.'
+            echo '- Shared GitHub OIDC identity provider and resources outside the dedicated RAS state are not targeted.'
+            echo '- ECR repositories are configured for explicit teardown to remove their stored images.'
             echo '- A dry run does not terminate resources.'
           } > reports/termination.md
+          if [ -f reports/termination-inventory.txt ]; then
+            cat reports/termination-inventory.txt >> reports/termination.md
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ras-termination-report-${{ github.run_id }}
-          path: reports/termination.md
+          path: |
+            reports/termination.md
+            reports/termination-inventory.txt
           if-no-files-found: ignore
