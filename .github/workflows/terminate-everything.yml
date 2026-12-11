@@ -98,7 +98,10 @@ jobs:
             --query PolicyDocument --output json > "$RUNNER_TEMP/ras-terraform-role-policy.json"
           python - "$RUNNER_TEMP/ras-terraform-role-policy.json" <<'PY'
           import fnmatch, json, sys
+          from urllib.parse import unquote
           document = json.load(open(sys.argv[1], encoding="utf-8"))
+          if isinstance(document, str):
+              document = json.loads(unquote(document))
           statements = document.get("Statement", [])
           if isinstance(statements, dict):
               statements = [statements]
