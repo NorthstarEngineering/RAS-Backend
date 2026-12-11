@@ -34,25 +34,25 @@ jobs:
       contents: read
       id-token: write
     env:
-      AWS_REGION: ${ vars.AWS_REGION || 'eu-west-3' }
-      TF_VAR_aws_region: ${ vars.AWS_REGION || 'eu-west-3' }
-      TF_VAR_app_secret_json: ${ secrets.TF_VAR_APP_SECRET_JSON }
-      TF_VAR_database_master_password: ${ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-3' }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION || 'eu-west-3' }}
+      TF_VAR_app_secret_json: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
+      TF_VAR_database_master_password: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
       STATE_BUCKET: ras-backend-tfstate-109573999710-eu-west-3
       STATE_KEY: ras-backend/dev/terraform.tfstate
       EXPECTED_ACCOUNT: '109573999710'
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${ github.sha }
+          ref: ${{ github.sha }}
 
       - name: Validate target and confirmations
         env:
-          OPERATION: ${ inputs.operation }
-          CONFIRM_DESTROY: ${ inputs.confirm_destroy }
-          AWS_ROLE: ${ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }
-          APP_SECRET: ${ secrets.TF_VAR_APP_SECRET_JSON }
-          DB_PASSWORD: ${ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }
+          OPERATION: ${{ inputs.operation }}
+          CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
+          AWS_ROLE: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+          APP_SECRET: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
+          DB_PASSWORD: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
@@ -75,8 +75,8 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }
-          aws-region: ${ env.AWS_REGION }
+          role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
 
       - name: Verify account and state backend
         run: |
@@ -129,8 +129,8 @@ jobs:
 
       - name: Enforce ownership and data-loss confirmations
         env:
-          OPERATION: ${ inputs.operation }
-          CONFIRM_DATABASE: ${ inputs.confirm_database_data_loss }
+          OPERATION: ${{ inputs.operation }}
+          CONFIRM_DATABASE: ${{ inputs.confirm_database_data_loss }}
         run: |
           set -euo pipefail
           python - "$RUNNER_TEMP/ras-destroy.json" "$OPERATION" "$CONFIRM_DATABASE" <<'PY'
@@ -188,7 +188,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ras-complete-termination-report-${ github.run_id }
+          name: ras-complete-termination-report-${{ github.run_id }}
           path: reports/
           if-no-files-found: ignore
           retention-days: 30
