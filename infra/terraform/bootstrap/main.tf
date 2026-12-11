@@ -102,9 +102,9 @@ resource "aws_iam_role_policy" "github_terraform" {
         Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:vpc/*"
         Condition = {
           StringEquals = {
-            "aws:RequestedRegion"                = var.aws_region
-            "ec2:ResourceTag/Project"            = "RAS-backend"
-            "ec2:ResourceTag/DeploymentSession"  = "ras-dev"
+            "aws:RequestedRegion"               = var.aws_region
+            "ec2:ResourceTag/Project"           = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
           }
         }
       },
@@ -309,9 +309,9 @@ resource "aws_iam_role_policy" "github_terraform" {
         Resource = "arn:aws:apigateway:${var.aws_region}::/apis/*"
       },
       {
-        Sid      = "DestroyTaggedProjectComputeAndNetworking"
-        Effect   = "Allow"
-        Action   = [
+        Sid    = "DestroyTaggedProjectComputeAndNetworking"
+        Effect = "Allow"
+        Action = [
           "ec2:TerminateInstances", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteRouteTable",
           "ec2:DeleteInternetGateway", "ec2:DetachInternetGateway", "ec2:DeleteVpc",
           "ec2:DeleteNetworkInterface", "ec2:DeleteRoute", "ec2:RevokeSecurityGroupEgress",
@@ -345,24 +345,24 @@ resource "aws_iam_role_policy" "github_terraform" {
         }
       },
       {
-        Sid      = "DeleteOnlyRasDevelopmentParameters"
-        Effect   = "Allow"
-        Action   = "ssm:DeleteParameter"
-        Resource = local.ssm_arn
+        Sid       = "DeleteOnlyRasDevelopmentParameters"
+        Effect    = "Allow"
+        Action    = "ssm:DeleteParameter"
+        Resource  = local.ssm_arn
         Condition = local.resource_region_condition
       },
       {
-        Sid      = "DeleteOnlyRasDevelopmentEcr"
-        Effect   = "Allow"
-        Action   = ["ecr:DeleteLifecyclePolicy", "ecr:DeleteRepository"]
-        Resource = local.ecr_repo_arn
+        Sid       = "DeleteOnlyRasDevelopmentEcr"
+        Effect    = "Allow"
+        Action    = ["ecr:DeleteLifecyclePolicy", "ecr:DeleteRepository"]
+        Resource  = local.ecr_repo_arn
         Condition = local.resource_region_condition
       },
       {
-        Sid      = "DeleteOnlyRasDevelopmentLambda"
-        Effect   = "Allow"
-        Action   = ["lambda:DeleteFunction"]
-        Resource = local.lambda_arn
+        Sid       = "DeleteOnlyRasDevelopmentLambda"
+        Effect    = "Allow"
+        Action    = ["lambda:DeleteFunction"]
+        Resource  = local.lambda_arn
         Condition = local.resource_region_condition
       },
     ]
