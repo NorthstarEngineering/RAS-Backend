@@ -2,7 +2,7 @@ existingSecret: ras-cloud-secrets
 bootstrapConfigMap: ras-cloud-db-bootstrap
 postgresImage: postgres:16-alpine
 imageRegistry: REPLACE_ACCOUNT.dkr.ecr.REPLACE_REGION.amazonaws.com
-imageRepositoryPrefix: ras-kubeadm-draft
+imageRepositoryPrefix: ras-k8s-lab
 migrationImageName: ras-db-migrations
 imageTag: REPLACE_TAG
 database: restaurant_db
