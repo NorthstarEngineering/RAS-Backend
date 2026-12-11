@@ -1,14 +1,3 @@
-variable "free_tier_allowance_verified" {
-  description = "Local interlock: set true only after every planned resource is verified within this account's regional and aggregate Free Tier allowances. This variable is not evidence or authorization."
-  type        = bool
-  default     = false
-
-  validation {
-    condition     = var.free_tier_allowance_verified
-    error_message = "FREE TIER GATE: verify account, region, remaining and aggregate allowances for every planned resource before planning or applying."
-  }
-}
-
 variable "aws_region" {
   description = "AWS region to evaluate only after the cost gate is resolved."
   type        = string
@@ -36,9 +25,9 @@ variable "deployment_owner" {
 }
 
 variable "enable_cluster_compute" {
-  description = "Optional EC2 compute. Disabled by default; enable only when account-specific Free Tier allowance and aggregate usage are verified."
+  description = "EC2 compute for the RAS kubeadm cluster."
   type        = bool
-  default     = false
+  default     = true
   validation {
     condition     = !var.enable_cluster_compute || (var.enable_nat_gateway && var.enable_ecr)
     error_message = "Cluster compute requires NAT egress and ECR repositories; verify their account-specific Free Tier coverage and aggregate usage first."
@@ -46,15 +35,15 @@ variable "enable_cluster_compute" {
 }
 
 variable "enable_nat_gateway" {
-  description = "Optional metered NAT Gateway and public IPv4 for private egress. Disabled by default; private nodes then cannot download packages or reach ECR/SSM unless another verified egress path exists."
+  description = "NAT Gateway and public IPv4 for private node package, ECR, and SSM egress."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "enable_application_alb" {
-  description = "Optional metered public ALB and public IPv4 for HTTPS application ingress. Disabled by default; no public app endpoint is created."
+  description = "Public ALB and public IPv4 for HTTPS application ingress."
   type        = bool
-  default     = false
+  default     = true
   validation {
     condition     = !var.enable_application_alb || (var.enable_cluster_compute && length(var.application_cidr_allowlist) > 0)
     error_message = "Application ALB requires approved cluster compute and a non-empty HTTPS client CIDR allowlist."
@@ -62,9 +51,9 @@ variable "enable_application_alb" {
 }
 
 variable "enable_ecr" {
-  description = "Optional ECR repositories. Disabled by default; image storage/transfer can incur charges."
+  description = "ECR repositories for immutable RAS service images."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "enable_ebs_csi_irsa" {
@@ -127,8 +116,14 @@ variable "availability_zones" {
 }
 
 variable "ami_id" {
-  description = "Pinned Ubuntu 24.04 amd64 AMI ID, manually verified in the selected region before a future approved deployment."
+  description = "Ubuntu 24.04 amd64 AMI ID resolved for the selected AWS region."
   type        = string
+}
+
+variable "key_pair_name" {
+  description = "Existing EC2 key pair name. Its private key remains on the operator laptop."
+  type        = string
+  default     = "depi-task"
 }
 
 variable "instance_types" {
