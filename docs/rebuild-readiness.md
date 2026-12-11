@@ -42,7 +42,7 @@ The CEO email/password must be the intended development login pair. Do not place
 
 ## EC2 SSH key handling
 
-The Terraform example selects the existing EC2 key-pair name `depi-task`. The corresponding private key is a laptop-only file (expected local path: `C:\\Users\\myfin\\.ssh\\depi-task.pem`). It must not be committed, uploaded to this repository, copied into an artifact, or stored as a GitHub secret for this design. Terraform only needs the AWS key-pair name. For direct SSH, set `ssh_allowed_cidr` to the operator's current public IPv4 address with `/32`; otherwise use SSM Session Manager or EC2 Instance Connect. Never open SSH to `0.0.0.0/0`.
+The Terraform example selects the existing EC2 key-pair name `depi-task`. The corresponding private key is a laptop-only file (expected local path: `C:\Users\myfin\.ssh\depi-task.pem`). It must not be committed, uploaded to this repository, copied into an artifact, or stored as a GitHub secret for this design. Terraform only needs the AWS key-pair name. For direct SSH, set `ssh_allowed_cidr` to the operator's current public IPv4 address with `/32`; otherwise use SSM Session Manager or EC2 Instance Connect. Never open SSH to `0.0.0.0/0`.
 
 ## Kubernetes / Argo CD / monitoring status
 
