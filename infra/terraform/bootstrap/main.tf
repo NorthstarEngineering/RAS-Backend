@@ -308,6 +308,62 @@ resource "aws_iam_role_policy" "github_terraform" {
         Action   = "apigateway:DELETE"
         Resource = "arn:aws:apigateway:${var.aws_region}::/apis/*"
       },
+      {
+        Sid    = "DestroyTaggedProjectComputeAndNetworking"
+        Effect = "Allow"
+        Action = [
+          "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteRouteTable",
+          "ec2:DeleteInternetGateway", "ec2:DetachInternetGateway", "ec2:DeleteVpc",
+          "ec2:DeleteNetworkInterface", "ec2:DeleteRoute", "ec2:RevokeSecurityGroupEgress",
+          "ec2:RevokeSecurityGroupIngress", "ec2:DisassociateRouteTable"
+        ]
+        Resource = [
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group-rule/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subnet/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:route-table/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:internet-gateway/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:vpc/*",
+          "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:network-interface/*"
+        ]
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion"               = var.aws_region
+            "ec2:ResourceTag/Project"           = "RAS-backend"
+            "ec2:ResourceTag/DeploymentSession" = "ras-dev"
+          }
+        }
+      },
+      {
+        Sid      = "DeleteOnlyRasDevelopmentDatabase"
+        Effect   = "Allow"
+        Action   = ["rds:DeleteDBInstance", "rds:DeleteDBSubnetGroup"]
+        Resource = [local.db_arn, "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subgrp:ras-backend-private-db"]
+        Condition = {
+          StringEquals = { "aws:RequestedRegion" = var.aws_region }
+        }
+      },
+      {
+        Sid      = "DeleteOnlyRasDevelopmentParameters"
+        Effect   = "Allow"
+        Action   = "ssm:DeleteParameter"
+        Resource = local.ssm_arn
+        Condition = local.resource_region_condition
+      },
+      {
+        Sid      = "DeleteOnlyRasDevelopmentEcr"
+        Effect   = "Allow"
+        Action   = ["ecr:DeleteLifecyclePolicy", "ecr:DeleteRepository"]
+        Resource = local.ecr_repo_arn
+        Condition = local.resource_region_condition
+      },
+      {
+        Sid      = "DeleteOnlyRasDevelopmentLambda"
+        Effect   = "Allow"
+        Action   = ["lambda:DeleteFunction"]
+        Resource = local.lambda_arn
+        Condition = local.resource_region_condition
+      },
     ]
   })
 }
