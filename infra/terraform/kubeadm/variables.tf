@@ -100,9 +100,9 @@ variable "enable_bastion_operator_policy" {
 }
 
 variable "name_prefix" {
-  description = "Unique prefix for this isolated draft. Do not reuse legacy resource names."
+  description = "Unique prefix for the isolated ras-k8s-lab environment. Do not reuse legacy resource names."
   type        = string
-  default     = "ras-kubeadm-draft"
+  default     = "ras-k8s-lab"
 }
 
 variable "vpc_cidr" {
