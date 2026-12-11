@@ -1,18 +1,16 @@
-# Free Tier gate: verify account/region eligibility and remaining aggregate usage before provisioning.
-# This file is a template only. Never add credentials, state, or actual unreviewed values.
-# Keep false unless account/region eligibility and aggregate Free Tier allowance are verified for every planned resource.
-free_tier_allowance_verified = false
+# Existing EC2 key pair; private key remains on the operator laptop.
+key_pair_name = "depi-task"
 
 # Replace the sample ID for every temporary deployment; preserve it in the deployment inventory.
 deployment_session_id = "ras-kubeadm-20261207-run-01"
 deployment_owner      = "NorthstarEngineering"
 
 aws_region = "eu-west-3"
-# Keep all metered infrastructure and optional role/policy resources disabled.
-enable_cluster_compute         = false
-enable_nat_gateway             = false
-enable_application_alb         = false
-enable_ecr                     = false
+# Provision the kubeadm compute, NAT egress, public application ALB, and ECR repositories.
+enable_cluster_compute         = true
+enable_nat_gateway             = true
+enable_application_alb         = true
+enable_ecr                     = true
 enable_ebs_csi_irsa             = false
 enable_bastion_operator_policy = false
 
