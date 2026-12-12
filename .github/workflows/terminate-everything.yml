@@ -359,6 +359,8 @@ jobs:
           test "$account" = '109573999710' || { echo "Unexpected AWS account: $account" >&2; exit 1; }
           aws s3api head-bucket --bucket "$STATE_BUCKET"
           aws iam get-role-policy --role-name ras-backend-dev-github-terraform --policy-name ras-kubeadm-isolated-lifecycle >/dev/null
+          max_session_duration="$(aws iam get-role --role-name ras-backend-dev-github-terraform --query 'Role.MaxSessionDuration' --output text)"
+          test "$max_session_duration" -ge 14400 || { echo "Apply the bootstrap Terraform update: GitHub Terraform role MaxSessionDuration is $max_session_duration, expected at least 14400." >&2; exit 1; }
           echo "Verified account $account and shared Terraform state bucket. The bucket itself is outside this stack and will not be deleted."
 
       - name: Initialize the exact kubeadm remote state and validate
