@@ -24,7 +24,7 @@ instance_types = {
 }
 
 worker_count               = 2
-root_volume_gib            = 30
+root_volume_gib            = 80
 # No custom ACM certificate is needed; CloudFront provides the public HTTPS endpoint.
 
 github_oidc_provider_arn = "arn:aws:iam::109573999710:oidc-provider/token.actions.githubusercontent.com"
