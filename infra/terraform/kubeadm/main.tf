@@ -593,8 +593,10 @@ resource "aws_iam_role" "github_publish" {
       Principal = { Federated = var.github_oidc_provider_arn }
       Action    = "sts:AssumeRoleWithWebIdentity"
       Condition = {
-        StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
-        StringLike   = { "token.actions.githubusercontent.com:sub" = ["repo:${var.github_repository}:ref:refs/heads/main", "repo:${var.github_repository}:environment:development-publish"] }
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:NorthstarEngineering@341364035/RAS-Backend@1414575415:environment:development-publish"
+        }
       }
     }]
   })
