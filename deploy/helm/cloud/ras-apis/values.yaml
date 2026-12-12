@@ -35,6 +35,21 @@ ingress:
         - path: /api/v1/cost
           service: cost-api
           port: 9007
+        - path: /api/v1/sales
+          service: sales-api
+          port: 9006
+        - path: /api/v1/central-kitchen
+          service: central-kitchen-supply
+          port: 9004
+        - path: /api/v1/stock
+          service: inventory-api
+          port: 9010
+        - path: /api/v1/transfers
+          service: transfer-api
+          port: 9008
+        - path: /api/v1/reports
+          service: reports-api
+          port: 9009
 
 services:
   - name: auth-api
