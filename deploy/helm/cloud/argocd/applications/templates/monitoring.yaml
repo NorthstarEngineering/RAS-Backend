@@ -21,8 +21,14 @@ spec:
             enabled: false
           persistence:
             enabled: true
-            storageClassName: gp3-encrypted-retain
+            storageClassName: local-path
             size: 5Gi
+          additionalDataSources:
+            - name: Loki
+              type: loki
+              access: proxy
+              url: http://loki.monitoring.svc.cluster.local:3100
+              isDefault: false
         prometheus:
           service:
             type: ClusterIP
@@ -33,34 +39,13 @@ spec:
             storageSpec:
               volumeClaimTemplate:
                 spec:
-                  storageClassName: gp3-encrypted-retain
+                  storageClassName: local-path
                   accessModes: [ReadWriteOnce]
                   resources:
                     requests:
                       storage: 20Gi
         alertmanager:
-          enabled: true
-          service:
-            type: ClusterIP
-          ingress:
-            enabled: false
-          config:
-            global:
-              resolve_timeout: 5m
-            route:
-              receiver: ras-webhook
-              group_by: [namespace, alertname]
-              group_wait: 30s
-              group_interval: 5m
-              repeat_interval: 12h
-            receivers:
-              - name: ras-webhook
-                webhook_configs:
-                  - url_file: /etc/alertmanager/secrets/ras-alertmanager-webhook/webhook_url
-                    send_resolved: true
-          alertmanagerSpec:
-            secrets:
-              - ras-alertmanager-webhook
+          enabled: false
   destination:
     server: https://kubernetes.default.svc
     namespace: monitoring
