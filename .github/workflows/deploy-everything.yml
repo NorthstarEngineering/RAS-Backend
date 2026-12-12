@@ -539,6 +539,7 @@ jobs:
           role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
           aws-region: eu-west-3
           role-session-name: RASKubeadmTerraform
+          role-duration-seconds: 14400
 
       - name: Verify AWS account, key pair, state bucket, and bootstrap IAM policy
         shell: bash
@@ -679,6 +680,7 @@ jobs:
           role-to-assume: ${{ steps.outputs.outputs.github_publish_role_arn }}
           aws-region: eu-west-3
           role-session-name: RASKubeadmECRPublish
+          role-duration-seconds: 14400
 
       - uses: aws-actions/amazon-ecr-login@v2
 
@@ -775,6 +777,7 @@ jobs:
           role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
           aws-region: eu-west-3
           role-session-name: RASKubeadmAnsible
+          role-duration-seconds: 14400
 
       - name: Install Ansible SSM connection requirements and create dynamic inventory
         shell: bash
