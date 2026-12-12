@@ -400,12 +400,28 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "application_distribution_id=$(terraform output -raw application_distribution_id)" >> "$GITHUB_OUTPUT"
-          echo "ansible_ssm_bucket_name=$(terraform output -raw ansible_ssm_bucket_name)" >> "$GITHUB_OUTPUT"
+          distribution_id="$(terraform output -raw application_distribution_id 2>/dev/null || true)"
+          transfer_bucket="$(terraform output -raw ansible_ssm_bucket_name 2>/dev/null || true)"
+          echo "application_distribution_id=$distribution_id" >> "$GITHUB_OUTPUT"
+          echo "ansible_ssm_bucket_name=$transfer_bucket" >> "$GITHUB_OUTPUT"
 
       - name: Create reviewed kubeadm-only destroy plan
         working-directory: infra/terraform/kubeadm
         shell: bash
+        env:
+          TF_VAR_aws_region: eu-west-3
+          TF_VAR_deployment_session_id: ${{ inputs.deployment_session_id }}
+          TF_VAR_deployment_owner: NorthstarEngineering
+          TF_VAR_name_prefix: ras-kubeadm-draft
+          TF_VAR_key_pair_name: depi-task
+          TF_VAR_enable_cluster_compute: "true"
+          TF_VAR_enable_nat_gateway: "true"
+          TF_VAR_enable_application_alb: "true"
+          TF_VAR_enable_ecr: "true"
+          TF_VAR_enable_ebs_csi_irsa: "false"
+          TF_VAR_enable_bastion_operator_policy: "false"
+          TF_VAR_github_oidc_provider_arn: arn:aws:iam::109573999710:oidc-provider/token.actions.githubusercontent.com
+          TF_VAR_github_repository: NorthstarEngineering/RAS-Backend
         run: |
           set -euo pipefail
           terraform plan -destroy -input=false -no-color -lock-timeout=5m -out="$RUNNER_TEMP/ras-kubeadm-destroy.tfplan"
@@ -429,6 +445,7 @@ jobs:
           }
           untagged_child_types = {
             "aws_route", "aws_route_table_association", "aws_lb_listener", "aws_lb_target_group_attachment",
+            "aws_vpc_security_group_ingress_rule", "aws_vpc_security_group_egress_rule",
             "aws_iam_role_policy", "aws_iam_role_policy_attachment", "aws_ecr_lifecycle_policy",
             "aws_s3_bucket_public_access_block", "aws_s3_bucket_ownership_controls",
             "aws_s3_bucket_server_side_encryption_configuration"
@@ -482,8 +499,12 @@ jobs:
             echo 'Temporary SSM transfer bucket still exists after destroy.' >&2
             exit 1
           fi
-          if aws cloudfront get-distribution --id "$DISTRIBUTION_ID" >/dev/null 2>&1; then
+          if [ -n "$DISTRIBUTION_ID" ] && [ "$DISTRIBUTION_ID" != DISABLED ] && aws cloudfront get-distribution --id "$DISTRIBUTION_ID" >/dev/null 2>&1; then
             echo 'CloudFront distribution still exists after destroy.' >&2
+            exit 1
+          fi
+          if [ -n "$TRANSFER_BUCKET" ] && aws s3api head-bucket --bucket "$TRANSFER_BUCKET" >/dev/null 2>&1; then
+            echo 'Temporary SSM transfer bucket still exists after destroy.' >&2
             exit 1
           fi
           active_instances="$(aws ec2 describe-instances --region "$AWS_REGION" \
