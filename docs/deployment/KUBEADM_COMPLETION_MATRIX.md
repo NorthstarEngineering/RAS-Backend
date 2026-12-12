@@ -1,53 +1,56 @@
 # Kubeadm deployment completion matrix
 
 **Updated:** 2026-12-12  
-**Pull request:** #45 — Make RAS development rebuild seed and SSH-ready  
-**Scope:** isolated EC2 + kubeadm + Helm + Argo CD deployment. This matrix distinguishes source changes from a verified AWS deployment.
+**Pull request:** #45 — RAS kubeadm full build and teardown workflows
 
 ## Current result
 
-**Not ready for the operator to run yet.** The changes below improve Terraform repeatability, but neither a successful Terraform apply nor a complete Kubernetes/application deployment has been demonstrated. Do not treat static source changes as a successful deployment.
+The missing implementation has now been added to the PR source. **Do not merge until the GitHub validation checks pass and the one-time bootstrap IAM policy is applied.** AWS runtime behavior cannot be marked verified without the operator dispatching the manual workflow.
 
 ## Requirement matrix
 
-| Requirement | Status | Evidence / remaining work |
+| Requirement | Source status | Verification boundary |
 |---|---|---|
-| Remove the Free Tier eligibility gate | Complete in kubeadm Terraform/Ansible source | The kubeadm compute/NAT/ECR toggles are enabled by default and the explicit Free Tier validation was removed. |
-| Ubuntu 24.04 AMI | Improved; static only | Terraform now resolves Canonical's regional SSM AMI parameter when `ami_id` is empty. No live AMI lookup or EC2 launch has been run. |
-| Dedicated Terraform remote state | Configured; unverified | Kubeadm root now declares an S3 backend. The deploy/destroy workflows still need to initialize the exact isolated key, and the GitHub role needs verified S3 state/lock access. |
-| EC2 key pair `depi-task` | Configured; unverified | Terraform attaches the named key pair. The key pair must exist in eu-west-3; the local PEM must remain at `C:\\Users\\myfin\\.ssh\\depi-task.pem`. |
-| Terminal SSH access | Documented; unverified | SSM tunnel + local PEM instructions exist. Operator SSM permissions, Session Manager plugin, SSM online state, and actual SSH handshake are not yet verified. |
-| kubeadm control plane and workers | Incomplete | Terraform defines EC2 instances, but no end-to-end workflow has yet provisioned them and completed kubeadm init/join. |
-| Kubernetes / Cilium compatibility | Improved; static only | Kubernetes default is pinned to 1.36 to align with the stable Cilium 1.20 compatibility matrix. Runtime bootstrap remains untested. |
-| Helm | Improved; static only | Ansible's Helm pin was moved to 3.22.1. Its checksum is not yet wired through a tested workflow execution. |
-| Argo CD | Incomplete | Playbook tasks exist, but the workflow has not connected to private nodes, installed Argo CD, synced the root Application, or checked child Application health. |
-| PostgreSQL + migrations + seed fixtures | Incomplete | Charts and migration/seed assets exist. Cloud secret creation, storage provisioning, migration Job completion, and database readiness are not yet wired and verified end to end. |
-| CEO account | Source support exists; secret not configured/verified | Auth supports guarded CEO bootstrap. Configure `TF_VAR_APP_SECRET_JSON` as a GitHub environment secret with `SEED_CEO_NAME`, `SEED_CEO_EMAIL=omar@gmail.com`, and `SEED_CEO_PASSWORD`. The password must not be committed to Terraform, SQL, or workflow source. |
-| Ten backend APIs | Manifests/build assets exist; deployment incomplete | Ten service charts/images are present, but ECR publish, Argo sync, and ten live health checks have not been verified for kubeadm. |
-| Prometheus | Chart/Application source exists; deployment incomplete | Needs a functioning persistent StorageClass and successful Argo sync/target checks. |
-| Grafana | Chart/Application source exists; deployment incomplete | Needs a functioning persistent StorageClass and successful Argo sync/login check. |
-| Loki | Incomplete | No complete Loki Argo Application/chart/storage integration is present in the kubeadm app-of-apps. |
-| Frontend | Incomplete | The separate Flutter repository has no verified kubeadm frontend image/chart, public/private ingress wiring, or deployed web endpoint in this PR. |
-| Application ingress / browser URL | Incomplete | The ALB is disabled because no domain/ACM certificate/allowlist was supplied. Traefik is defined, but a user-facing endpoint and access procedure are not yet verified. |
-| Health checks and seeded login | Incomplete | No cloud deployment report exists for all ten APIs, CEO login, JWT-protected route, frontend, and monitoring. |
-| Complete termination workflow | Incomplete | Existing `terminate-everything.yml` only targets the legacy `infra/terraform/dev` state. A matching kubeadm destroy workflow with isolated-state and ownership checks still needs to be added and validated. |
-| Full lifecycle verification | Not verified | No workflow has been dispatched, no AWS resources have been created/destroyed by this PR, and no end-to-end runtime evidence exists. |
+| Remove Free Tier validation | Implemented | No Free Tier eligibility gate remains in kubeadm Terraform/Ansible; AWS costs still apply. |
+| Isolated Terraform state | Implemented | Dedicated S3 key `ras-kubeadm/terraform.tfstate`; CI and first remote init must pass. Shared bucket is not destroyed. |
+| Ubuntu 24.04 AMI | Implemented | Canonical regional SSM parameter resolves AMI when no override is supplied. Live AMI lookup occurs during Terraform plan. |
+| EC2 key pair `depi-task` | Implemented | Workflow preflight checks the key pair in eu-west-3; PEM stays on the laptop. |
+| SSH terminal access | Implemented/documented | SSM tunnel + local PEM instructions; requires operator IAM SSM permissions and a real SSH handshake. |
+| EC2 VPC, NAT, Bastion, control plane, workers | Implemented | Terraform plan/apply and SSM Online checks are in the workflow; AWS provisioning is runtime-only. |
+| kubeadm Kubernetes 1.36 | Implemented | Ansible bootstrap and worker join are automated; runtime cluster validation remains. |
+| Cilium 1.20 | Implemented | Version and compatibility assertion are passed to Ansible; runtime CNI health remains. |
+| Helm 3.22.1 | Implemented | Workflow computes archive checksum and Ansible verifies installation. |
+| Argo CD | Implemented | Private install, root Application bootstrap, child Application sync/health wait included. Runtime reconciliation remains. |
+| Dedicated SSM transfer bucket | Implemented | Encrypted, public-access-blocked, non-versioned bucket is separate from Terraform state and removed by teardown. |
+| ECR publishing and private image pulls | Implemented | Immutable images for ten APIs, migration runner, and frontend; kubelet ECR credential provider uses node role. Runtime pull test remains. |
+| PostgreSQL | Implemented | StatefulSet, TLS Secrets, local-path PVC, and readiness wait included. Runtime storage binding and DB readiness remain. |
+| Database migrations and seed fixtures | Implemented | Migration Application wave and health wait included. Runtime migration completion remains. |
+| CEO account | Implemented | Runtime secret injects `omar@gmail.com` and password from `RAS_CEO_INITIAL_PASSWORD`; explicit production-mode guarded bootstrap. Login check included. Secret must be configured by operator. |
+| All ten backend APIs | Implemented | ECR build/publish, Argo Application, and in-cluster health checks included. Runtime checks remain. |
+| Prometheus | Implemented | Argo chart, local-path PVC, and monitoring config included. Runtime target checks remain. |
+| Grafana | Implemented | Argo chart, local-path PVC, and Loki datasource included. Runtime login/query remains. |
+| Loki | Implemented | Single-binary chart and local-path PVC included. Runtime startup remains. |
+| Log collection | Implemented | Grafana Alloy discovers Kubernetes pods and forwards logs to Loki. Runtime ingestion/query remains. |
+| Flutter frontend | Implemented | Web build, Nginx image, Argo chart, and Android APK artifact included. Requires frontend repo read token/ref. |
+| Unified ingress and HTTPS browser URL | Implemented | CloudFront HTTPS default domain, ALB restricted to CloudFront origin-facing prefix list, Traefik hostless path routes. Runtime URL check remains. |
+| Application health and CEO login | Implemented | Workflow checks frontend, Traefik health, all ten APIs, CEO login, and JWT-protected Auth route. Runtime-only. |
+| Complete deploy workflow | Implemented | Manual `kubeadm-full-deploy` and exact-commit `kubeadm-deploy-only` paths added. GitHub Actions validation must pass. |
+| Complete termination workflow | Implemented | Separate kubeadm dry-run/destroy operations, isolated-state plan, ownership guard, explicit DB data-loss confirmation, and post-destroy checks. GitHub Actions validation must pass. |
+| Full lifecycle | Not runtime-verified | No AWS resources have been created or destroyed by this PR. Run the deploy workflow, review results, then use the destroy dry-run when ready. |
 
-## Changes made in this PR
+## One-time operator prerequisites
 
-- Added Canonical Ubuntu 24.04 regional SSM AMI resolution as the default, eliminating the invalid example AMI placeholder.
-- Added a dedicated S3 backend declaration to the kubeadm Terraform root; it is separate from the legacy `infra/terraform/dev` state.
-- Made `ami_id` an optional override rather than a required placeholder.
-- Aligned the kubeadm Kubernetes minor default and Ansible package repository to 1.36.
-- Updated the Ansible Helm version pin to 3.22.1.
-- Preserved the `depi-task` EC2 key-pair name and laptop-only PEM handling.
+1. Apply the `ras-kubeadm-isolated-lifecycle` IAM inline policy from `infra/terraform/bootstrap` using an authorized AWS identity.
+2. Set GitHub environment variable `AWS_TERRAFORM_ROLE_TO_ASSUME` in `development-publish`.
+3. Set GitHub environment secrets `TF_VAR_APP_SECRET_JSON`, `RAS_CEO_INITIAL_PASSWORD`, and `FRONTEND_REPO_READ_TOKEN`.
+4. Verify EC2 key pair `depi-task` exists in eu-west-3 and the matching PEM is local.
+5. Run GitHub CI and confirm all checks pass before merge.
 
-## Required before first run
+See [KUBEADM_FULL_BUILD_WORKFLOW.md](KUBEADM_FULL_BUILD_WORKFLOW.md) for exact commands and workflow inputs.
 
-1. Add/verify the GitHub environment variable `AWS_TERRAFORM_ROLE_TO_ASSUME` and ensure its role can provision and destroy only this kubeadm stack, use the dedicated S3 state key/lock, and use SSM.
-2. Verify EC2 key pair `depi-task` exists in eu-west-3 and the operator has the matching PEM locally.
-3. Configure the GitHub environment secret `TF_VAR_APP_SECRET_JSON` with all database credentials, a JWT secret, and the CEO seed values. Do not paste plaintext credentials into the repository.
-4. Finish and test the paired kubeadm deploy/destroy workflows, SSM-to-Ansible transport, storage driver/StorageClass, Loki, and frontend release path.
-5. Run validation and review the workflow checks before any manual dispatch.
+## Important limitations
 
-No AWS deployment or termination was performed while making these source changes.
+- Local-path storage is not HA or an independent backup. The termination workflow requires explicit confirmation that local PostgreSQL data may be removed.
+- CloudFront browser traffic is HTTPS; the CloudFront-to-ALB origin hop is HTTP.
+- The initial CEO password is never committed; it must be entered into the dedicated GitHub secret.
+- No AWS apply, kubeadm bootstrap, Argo sync, public login, or teardown has been performed by the assistant.
