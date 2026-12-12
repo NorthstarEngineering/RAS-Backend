@@ -52,7 +52,7 @@ Configure these in the repository's `development-publish` environment:
 - `RAS_CEO_INITIAL_PASSWORD`: the initial CEO password selected for this deployment. It is injected at runtime only and is never stored in Terraform, SQL, or workflow source.
 - `FRONTEND_REPO_READ_TOKEN`: fine-grained token with read-only Contents permission for `NorthstarEngineering/RAS-Mobile-Frontend`.
 
-The workflow adds `SEED_CEO_NAME=CEO` and `SEED_CEO_EMAIL=omar@gmail.com` to the runtime secret object and reads the password from `RAS_CEO_INITIAL_PASSWORD`. The Auth API remains in production mode and runs its guarded, idempotent CEO bootstrap only because `SEED_CEO_ENABLED=true` is explicitly configured. The account is marked to change its password at first login.
+The workflow adds `SEED_CEO_NAME=CEO` and `SEED_CEO_EMAIL=omar@gmail.com` to the runtime secret object and reads the password from `RAS_CEO_INITIAL_PASSWORD`. The Auth service creates the CEO only when no CEO account exists; it does not reset an existing CEO password. Keep the same `RAS_CEO_INITIAL_PASSWORD` value when retrying a partially completed deployment. The Auth API remains in production mode and runs its guarded, idempotent CEO bootstrap only because `SEED_CEO_ENABLED=true` is explicitly configured. The account is marked to change its password at first login.
 
 Do not paste secrets into repository files or workflow inputs.
 
