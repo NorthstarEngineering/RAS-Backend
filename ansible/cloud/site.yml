@@ -569,6 +569,7 @@
         that:
           - ras_app_secret_data is mapping
           - ras_app_secret_data.JWT_SECRET | default('') | length >= 32
+          - ras_app_secret_data.GRAFANA_ADMIN_PASSWORD | default('') | length >= 20
           - ras_app_secret_data.MIGRATION_DB_PASSWORD | default('') | length >= 20
           - ras_app_secret_data.AUTH_DB_PASSWORD | default('') | length >= 20
           - ras_app_secret_data.BRANCH_DB_PASSWORD | default('') | length >= 20
@@ -623,7 +624,7 @@
         owner: root
         group: root
         mode: "0600"
-        content: "{{ {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'ras-cloud-secrets', 'namespace': 'ras'}, 'type': 'Opaque', 'stringData': ras_app_secret_data} | to_nice_yaml }}"
+        content: "{{ {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'ras-cloud-secrets', 'namespace': 'ras'}, 'type': 'Opaque', 'stringData': (ras_app_secret_data | dict2items | rejectattr('key', 'equalto', 'GRAFANA_ADMIN_PASSWORD') | items2dict)} | to_nice_yaml }}"
       no_log: true
       when: argocd_bootstrap_enabled | bool
 
@@ -643,6 +644,66 @@
     - name: Remove temporary application Secret manifest
       ansible.builtin.file:
         path: /etc/ras/ras-cloud-secrets.yaml
+        state: absent
+      no_log: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Create the monitoring namespace before provisioning Grafana credentials
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - create
+          - namespace
+          - monitoring
+          - --dry-run=client
+          - -o
+          - yaml
+      register: monitoring_namespace_manifest
+      changed_when: false
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Apply monitoring namespace
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - apply
+          - -f
+          - "-"
+      args:
+        stdin: "{{ monitoring_namespace_manifest.stdout }}"
+      changed_when: false
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Write dedicated Grafana administrator Secret manifest
+      ansible.builtin.copy:
+        dest: /etc/ras/grafana-admin-secret.yaml
+        owner: root
+        group: root
+        mode: "0600"
+        content: "{{ {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'grafana-admin', 'namespace': 'monitoring'}, 'type': 'Opaque', 'stringData': {'admin-user': 'admin', 'admin-password': ras_app_secret_data.GRAFANA_ADMIN_PASSWORD}} | to_nice_yaml }}"
+      no_log: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Apply dedicated Grafana administrator Secret
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - apply
+          - -f
+          - /etc/ras/grafana-admin-secret.yaml
+      no_log: true
+      changed_when: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Remove temporary Grafana Secret manifest
+      ansible.builtin.file:
+        path: /etc/ras/grafana-admin-secret.yaml
         state: absent
       no_log: true
       when: argocd_bootstrap_enabled | bool
