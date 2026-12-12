@@ -34,7 +34,7 @@ variable "enable_nat_gateway" {
   default     = true
 }
 variable "enable_application_alb" {
-  description = "Optional public HTTPS ALB. Disabled until a real domain and matching ACM certificate are supplied."
+  description = "Optional CloudFront HTTPS edge with an ALB origin restricted to CloudFront origin-facing IP ranges."
   type        = bool
   default     = true
   validation {
@@ -133,16 +133,6 @@ variable "root_volume_gib" {
   description = "Encrypted gp3 root volume size per EC2 instance."
   type        = number
   default     = 30
-}
-variable "application_cidr_allowlist" {
-  description = "Approved client CIDRs for the optional public HTTPS application endpoint."
-  type        = list(string)
-  default     = []
-}
-variable "tls_certificate_arn" {
-  description = "Existing ACM certificate ARN matching the public hostname; required only when ALB is enabled."
-  type        = string
-  default     = ""
 }
 variable "github_oidc_provider_arn" {
   description = "Existing GitHub OIDC provider ARN; this root will not create a shared provider."
