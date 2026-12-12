@@ -129,7 +129,7 @@ resource "aws_route_table_association" "private" {
 
 resource "aws_security_group" "application_alb" {
   name        = "${var.name_prefix}-alb"
-  description = "Public HTTPS application traffic only. This exposes the app endpoint, never admin endpoints."
+  description = "HTTP origin for the CloudFront HTTPS edge; inbound is restricted to CloudFront origin-facing IP ranges."
   vpc_id      = aws_vpc.cluster.id
   tags        = { Name = "${var.name_prefix}-alb" }
 }
@@ -187,7 +187,7 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_ingress" {
   ip_protocol                  = "tcp"
   from_port                    = 30080
   to_port                      = 30080
-  description                  = "ALB to ingress-nginx HTTP NodePort"
+  description                  = "ALB to Traefik HTTP NodePort"
 }
 
 resource "aws_vpc_security_group_ingress_rule" "nodes_from_alb" {
@@ -196,7 +196,7 @@ resource "aws_vpc_security_group_ingress_rule" "nodes_from_alb" {
   ip_protocol                  = "tcp"
   from_port                    = 30080
   to_port                      = 30080
-  description                  = "Ingress-nginx HTTP NodePort from the ALB only"
+  description                  = "Traefik HTTP NodePort from the ALB only"
 }
 
 resource "aws_vpc_security_group_egress_rule" "bastion_to_nodes_ssh" {
@@ -464,7 +464,7 @@ resource "aws_lb_target_group_attachment" "workers" {
   port             = 30080
 }
 
-resource "aws_lb_listener" "http_redirect" {
+resource "aws_lb_listener" "http_forward" {
   count             = var.enable_application_alb ? 1 : 0
   load_balancer_arn = aws_lb.application[0].arn
   port              = 80
@@ -534,7 +534,7 @@ resource "aws_cloudfront_distribution" "application" {
     cloudfront_default_certificate = true
     minimum_protocol_version        = "TLSv1.2_2021"
   }
-  depends_on = [aws_lb_listener.http_redirect]
+  depends_on = [aws_lb_listener.http_forward]
   tags = {
     Project           = "RAS-Kubeadm-Temporary"
     DeploymentSession = var.deployment_session_id
