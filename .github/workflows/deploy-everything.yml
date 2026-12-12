@@ -818,7 +818,7 @@ jobs:
             echo 'ansible_python_interpreter=/usr/bin/python3'
             echo 'ansible_become=true'
           } > ansible/cloud/inventory.generated.ini
-          curl -fsSLo "$RUNNER_TEMP/helm-linux-amd64.tar.gz" https://get.helm.sh/helm-v3.22.1-linux-amd64.tar.gz
+          curl -fsSLo "$RUNNER_TEMP/helm-linux-amd64.tar.gz" https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz
           helm_sha="$(sha256sum "$RUNNER_TEMP/helm-linux-amd64.tar.gz" | awk '{print $1}')"
           curl -fsSLo "$RUNNER_TEMP/argocd-linux-amd64" https://github.com/argoproj/argo-cd/releases/download/v3.6.6/argocd-linux-amd64
           argocd_sha="$(sha256sum "$RUNNER_TEMP/argocd-linux-amd64" | awk '{print $1}')"
@@ -837,7 +837,7 @@ jobs:
             --arg image_tag "$GITHUB_SHA" \
             '{
               kube_control_plane_endpoint:$endpoint,
-              helm_version:"3.22.1",
+              helm_version:"3.22.2",
               helm_linux_amd64_sha256:$helm_sha,
               cilium_chart_version:"1.20.5",
               cilium_compatibility_verified:true,
