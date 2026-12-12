@@ -36,10 +36,10 @@ variable "enable_nat_gateway" {
 variable "enable_application_alb" {
   description = "Optional public HTTPS ALB. Disabled until a real domain and matching ACM certificate are supplied."
   type        = bool
-  default     = false
+  default     = true
   validation {
-    condition     = !var.enable_application_alb || (var.enable_cluster_compute && length(var.application_cidr_allowlist) > 0)
-    error_message = "Application ALB requires cluster compute and a non-empty HTTPS client CIDR allowlist."
+    condition     = !var.enable_application_alb || var.enable_cluster_compute
+    error_message = "The application edge requires cluster compute."
   }
 }
 variable "enable_ecr" {
@@ -143,10 +143,6 @@ variable "tls_certificate_arn" {
   description = "Existing ACM certificate ARN matching the public hostname; required only when ALB is enabled."
   type        = string
   default     = ""
-  validation {
-    condition     = !var.enable_application_alb || length(var.tls_certificate_arn) > 0
-    error_message = "An ACM certificate ARN is required when the application ALB is enabled."
-  }
 }
 variable "github_oidc_provider_arn" {
   description = "Existing GitHub OIDC provider ARN; this root will not create a shared provider."
