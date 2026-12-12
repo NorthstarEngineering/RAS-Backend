@@ -31,7 +31,8 @@ locals {
 }
 
 resource "aws_iam_role" "github_terraform" {
-  name = local.terraform_role_name
+  name                 = local.terraform_role_name
+  max_session_duration = 14400
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
