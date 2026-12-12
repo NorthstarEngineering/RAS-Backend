@@ -658,9 +658,22 @@ resource "aws_iam_role_policy" "github_terraform_kubeadm" {
         ]
       },
       {
-        Sid      = "ManageKubeadmCloudFrontResources"
+        Sid      = "CreateKubeadmCloudFrontResources"
         Effect   = "Allow"
-        Action   = ["cloudfront:*"]
+        Action   = ["cloudfront:CreateDistribution", "cloudfront:CreateCachePolicy", "cloudfront:CreateOriginRequestPolicy"]
+        Resource = "*"
+      },
+      {
+        Sid      = "ManageOnlyKubeadmCloudFrontResources"
+        Effect   = "Allow"
+        Action   = [
+          "cloudfront:GetDistribution", "cloudfront:GetDistributionConfig", "cloudfront:UpdateDistribution",
+          "cloudfront:DeleteDistribution", "cloudfront:ListTagsForResource", "cloudfront:TagResource",
+          "cloudfront:UntagResource", "cloudfront:GetCachePolicy", "cloudfront:GetCachePolicyConfig",
+          "cloudfront:UpdateCachePolicy", "cloudfront:DeleteCachePolicy", "cloudfront:GetOriginRequestPolicy",
+          "cloudfront:GetOriginRequestPolicyConfig", "cloudfront:UpdateOriginRequestPolicy",
+          "cloudfront:DeleteOriginRequestPolicy"
+        ]
         Resource = [
           "arn:aws:cloudfront::${data.aws_caller_identity.current.account_id}:distribution/*",
           "arn:aws:cloudfront::${data.aws_caller_identity.current.account_id}:cache-policy/*",
