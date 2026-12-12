@@ -765,7 +765,7 @@
     - name: Wait until all required Argo CD child applications are Healthy
       ansible.builtin.shell: |
         set -euo pipefail
-        required=(ras-cloud-ingress-controller ras-cloud-postgres ras-cloud-database-jobs ras-cloud-apis ras-cloud-monitoring ras-cloud-loki ras-cloud-alloy ras-cloud-frontend ras-cloud-observability-config)
+        required=(ras-cloud-ingress-controller ras-cloud-postgres ras-cloud-database-jobs ras-cloud-apis ras-cloud-monitoring ras-cloud-blackbox-exporter ras-cloud-loki ras-cloud-alloy ras-cloud-frontend ras-cloud-observability-config)
         for attempt in $(seq 1 90); do
           healthy=0
           for app in "${required[@]}"; do
