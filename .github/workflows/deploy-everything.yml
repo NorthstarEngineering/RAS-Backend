@@ -845,7 +845,6 @@ jobs:
       - name: Bootstrap kubeadm, configure storage and secrets, sync Argo CD, and verify all APIs
         env:
           RAS_APP_SECRET_JSON: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
-          RAS_ECR_PASSWORD: ${{ env.RAS_ECR_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
