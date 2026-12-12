@@ -460,6 +460,7 @@ jobs:
       DEPLOYMENT_SESSION_ID: ${{ inputs.deployment_session_id }}
       APP_SECRET_JSON: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
       FRONTEND_REPO_TOKEN: ${{ secrets.FRONTEND_REPO_READ_TOKEN }}
+      FRONTEND_REPO_REF: ${{ vars.FRONTEND_REPO_REF || 'codex/ras-k8s-lab-web-ci' }}
       AWS_TERRAFORM_ROLE_TO_ASSUME: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
     outputs:
       application_url: ${{ steps.outputs.outputs.application_url }}
@@ -502,6 +503,7 @@ jobs:
           test "$AWS_REGION" = 'eu-west-3'
           test -n "$AWS_TERRAFORM_ROLE_TO_ASSUME" || { echo 'Missing repository/environment variable AWS_TERRAFORM_ROLE_TO_ASSUME.' >&2; exit 1; }
           test -n "$APP_SECRET_JSON" || { echo 'Missing environment secret TF_VAR_APP_SECRET_JSON.' >&2; exit 1; }
+          test -n "$CEO_INITIAL_PASSWORD" || { echo 'Missing environment secret RAS_CEO_INITIAL_PASSWORD.' >&2; exit 1; }
           test -n "$FRONTEND_REPO_TOKEN" || { echo 'Missing FRONTEND_REPO_READ_TOKEN (read-only access to NorthstarEngineering/RAS-Mobile-Frontend).' >&2; exit 1; }
           [[ "$DEPLOYMENT_SESSION_ID" =~ ^ras-kubeadm-[A-Za-z0-9._-]{1,116}$ ]] || { echo 'deployment_session_id must start with ras-kubeadm- and contain only safe characters.' >&2; exit 1; }
           jq -e '
@@ -679,7 +681,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: NorthstarEngineering/RAS-Mobile-Frontend
-          ref: codex/ras-k8s-lab-web-ci
+          ref: ${{ env.FRONTEND_REPO_REF }}
           token: ${{ secrets.FRONTEND_REPO_READ_TOKEN }}
           path: mobile
           fetch-depth: 1
@@ -845,8 +847,6 @@ jobs:
           ansible-playbook -i ansible/cloud/inventory.generated.ini ansible/cloud/site.yml --syntax-check
 
       - name: Bootstrap kubeadm, configure storage and secrets, sync Argo CD, and verify all APIs
-        env:
-          RAS_APP_SECRET_JSON: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
         shell: bash
         run: |
           set -euo pipefail
@@ -857,7 +857,6 @@ jobs:
       - name: Verify public HTTPS frontend, API login, and JWT-protected route
         env:
           APPLICATION_URL: ${{ steps.outputs.outputs.application_url }}
-          APP_SECRET_JSON: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
         shell: bash
         run: |
           set -euo pipefail
@@ -879,8 +878,8 @@ jobs:
           echo '- Flutter web root: PASS' >> "$report"
           curl --fail --silent --show-error --retry 20 --retry-delay 10 "$APPLICATION_URL/healthz" >/dev/null
           echo '- Traefik origin health: PASS' >> "$report"
-          email="$(jq -er '.SEED_CEO_EMAIL' <<< "$APP_SECRET_JSON")"
-          password="$(jq -er '.SEED_CEO_PASSWORD' <<< "$APP_SECRET_JSON")"
+          email="$(jq -er '.SEED_CEO_EMAIL' <<< "$RAS_APP_SECRET_JSON")"
+          password="$(jq -er '.SEED_CEO_PASSWORD' <<< "$RAS_APP_SECRET_JSON")"
           payload="$(jq -nc --arg email "$email" --arg password "$password" '{email:$email,password:$password}')"
           login="$(curl --fail --silent --show-error --max-time 30 -H 'content-type: application/json' -d "$payload" "$APPLICATION_URL/api/v1/auth/login")"
           token="$(jq -er '.access_token // .token // .data.access_token' <<< "$login")"
