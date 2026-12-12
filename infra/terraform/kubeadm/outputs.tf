@@ -38,3 +38,8 @@ output "bastion_operator_policy_arn" {
   value       = var.enable_bastion_operator_policy ? aws_iam_policy.bastion_operator[0].arn : "DISABLED — attach a separately reviewed SSM client policy"
   description = "Unattached least-privilege client policy ARN for one Bastion."
 }
+
+output "application_url" {
+  value       = var.enable_application_alb ? "https://${aws_cloudfront_distribution.application[0].domain_name}" : "DISABLED"
+  description = "HTTPS CloudFront URL for the Flutter frontend and API ingress."
+}
