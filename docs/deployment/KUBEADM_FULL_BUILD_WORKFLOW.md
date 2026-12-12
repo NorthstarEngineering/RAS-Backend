@@ -69,9 +69,15 @@ The workflow checks that the AWS key pair exists before provisioning. It never u
 After a successful deploy, use the Bastion instance ID and control-plane private IP from the workflow summary. In the first PowerShell terminal, open the SSM tunnel:
 
 ```powershell
+$Parameters = @{
+  host            = @("<CONTROL_PLANE_PRIVATE_IP>")
+  portNumber      = @("22")
+  localPortNumber = @("2222")
+} | ConvertTo-Json -Compress
+
 aws ssm start-session --region eu-west-3 --target <BASTION_INSTANCE_ID> `
   --document-name AWS-StartPortForwardingSessionToRemoteHost `
-  --parameters "{\"host\":[\"<CONTROL_PLANE_PRIVATE_IP>\"],\"portNumber\":[\"22\"],\"localPortNumber\":[\"2222\"]}"
+  --parameters $Parameters
 ```
 
 In a second PowerShell terminal:
