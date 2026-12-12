@@ -12,7 +12,7 @@ ingress:
   enabled: true
   ingressClassName: traefik
   hosts:
-    - host: api.example.com
+    - host: ""
       paths:
         - path: /api/v1/auth
           service: auth-api
@@ -29,41 +29,13 @@ ingress:
         - path: /api/v1/overtime
           service: attendance-api
           port: 9003
-    - host: supply.example.com
-      paths:
-        - path: /
-          service: central-kitchen-supply
-          port: 9004
-    - host: menu.example.com
-      paths:
-        - path: /
+        - path: /api/v1/menu
           service: menu-api
           port: 9005
-    - host: sales.example.com
-      paths:
-        - path: /
-          service: sales-api
-          port: 9006
-    - host: cost.example.com
-      paths:
-        - path: /
+        - path: /api/v1/cost
           service: cost-api
           port: 9007
-    - host: transfers.example.com
-      paths:
-        - path: /
-          service: transfer-api
-          port: 9008
-    - host: reports.example.com
-      paths:
-        - path: /
-          service: reports-api
-          port: 9009
-    - host: inventory.example.com
-      paths:
-        - path: /
-          service: inventory-api
-          port: 9010
+
 services:
   - name: auth-api
     imageName: ras-auth-api
