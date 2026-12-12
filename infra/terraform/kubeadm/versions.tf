@@ -1,8 +1,10 @@
 terraform {
   required_version = ">= 1.10.0"
 
-  # Deliberately no backend block. This isolated draft must never reuse the
-  # legacy S3 state configured under infra/terraform/dev.
+  # Dedicated remote state; workflows supply the unique kubeadm key at init.
+  # This can never reuse the legacy infra/terraform/dev state key.
+  backend "s3" {}
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"
