@@ -349,6 +349,7 @@ jobs:
           role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
           aws-region: eu-west-3
           role-session-name: RASKubeadmTermination
+          role-duration-seconds: 14400
 
       - name: Verify account, isolated state bucket, and kubeadm IAM policy
         shell: bash
