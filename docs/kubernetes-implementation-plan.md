@@ -1,3 +1,5 @@
+> **Historical planning snapshot — superseded 2026-12-12.** The owner authorized use of verified AWS credits and removed the Free Tier-only restriction. The current deployment source of truth is [KUBEADM_FULL_BUILD_WORKFLOW.md](deployment/KUBEADM_FULL_BUILD_WORKFLOW.md) and [KUBEADM_COMPLETION_MATRIX.md](deployment/KUBEADM_COMPLETION_MATRIX.md). Do not use the old Free Tier/$0 gate in this historical document as a deployment requirement.
+
 # Kubernetes Implementation Plan
 
 ## Assessment and scope
