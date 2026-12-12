@@ -11,6 +11,21 @@ on:
         options:
           - dry-run
           - destroy
+          - kubeadm-dry-run
+          - kubeadm-destroy
+      deployment_session_id:
+        description: Exact deployment_session_id used when deploying the isolated kubeadm stack
+        required: true
+        type: string
+        default: ras-kubeadm-20261212-run-01
+      confirm_kubeadm_destroy:
+        description: For kubeadm-destroy, type DESTROY RAS KUBEADM
+        required: false
+        type: string
+      confirm_kubeadm_database_data_loss:
+        description: Local PostgreSQL data is on the EC2 node volumes; type DELETE RAS KUBEADM DATABASE DATA to authorize its removal
+        required: false
+        type: string
       confirm_destroy:
         description: For destroy only, type DESTROY RAS DEVELOPMENT
         required: false
@@ -29,7 +44,7 @@ concurrency:
 
 jobs:
   reviewed-termination:
-    if: github.ref == 'refs/heads/main'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.operation == 'dry-run' || inputs.operation == 'destroy') }}
     runs-on: ubuntu-latest
     environment: development-publish
     permissions:
@@ -283,3 +298,205 @@ jobs:
             reports/termination.md
             reports/termination-inventory.txt
           if-no-files-found: ignore
+
+
+  kubeadm-reviewed-termination:
+    name: Review and terminate only the isolated kubeadm deployment
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.operation == 'kubeadm-dry-run' || inputs.operation == 'kubeadm-destroy') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: development-publish
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-west-3
+      TF_ROOT: infra/terraform/kubeadm
+      STATE_BUCKET: ras-backend-tfstate-109573999710-eu-west-3
+      STATE_KEY: ras-kubeadm/terraform.tfstate
+      DEPLOYMENT_SESSION_ID: ${{ inputs.deployment_session_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Validate operation, exact deployment identity, and destructive confirmations
+        shell: bash
+        env:
+          OPERATION: ${{ inputs.operation }}
+          CONFIRM_DESTROY: ${{ inputs.confirm_kubeadm_destroy }}
+          CONFIRM_DATA_LOSS: ${{ inputs.confirm_kubeadm_database_data_loss }}
+          AWS_TERRAFORM_ROLE_TO_ASSUME: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+        run: |
+          set -euo pipefail
+          test -n "$AWS_TERRAFORM_ROLE_TO_ASSUME" || { echo 'Missing development-publish AWS_TERRAFORM_ROLE_TO_ASSUME.' >&2; exit 1; }
+          [[ "$DEPLOYMENT_SESSION_ID" =~ ^ras-kubeadm-[A-Za-z0-9._-]{1,116}$ ]] || { echo 'Invalid kubeadm deployment session ID.' >&2; exit 1; }
+          if [ "$OPERATION" = kubeadm-destroy ]; then
+            test "$CONFIRM_DESTROY" = 'DESTROY RAS KUBEADM' || { echo 'Type DESTROY RAS KUBEADM.' >&2; exit 1; }
+            test "$CONFIRM_DATA_LOSS" = 'DELETE RAS KUBEADM DATABASE DATA' || { echo 'Type DELETE RAS KUBEADM DATABASE DATA; local PostgreSQL data is stored on the cluster EC2 volumes.' >&2; exit 1; }
+          elif [ "$OPERATION" != kubeadm-dry-run ]; then
+            echo "Unsupported kubeadm operation: $OPERATION" >&2
+            exit 1
+          fi
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.0
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+          aws-region: eu-west-3
+          role-session-name: RASKubeadmTermination
+
+      - name: Verify account, isolated state bucket, and kubeadm IAM policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          test "$account" = '109573999710' || { echo "Unexpected AWS account: $account" >&2; exit 1; }
+          aws s3api head-bucket --bucket "$STATE_BUCKET"
+          aws iam get-role-policy --role-name ras-backend-dev-github-terraform --policy-name ras-kubeadm-isolated-lifecycle >/dev/null
+          echo "Verified account $account and shared Terraform state bucket. The bucket itself is outside this stack and will not be deleted."
+
+      - name: Initialize the exact kubeadm remote state and validate
+        working-directory: infra/terraform/kubeadm
+        shell: bash
+        env:
+          TF_VAR_aws_region: eu-west-3
+          TF_VAR_deployment_session_id: ${{ inputs.deployment_session_id }}
+          TF_VAR_deployment_owner: NorthstarEngineering
+          TF_VAR_name_prefix: ras-kubeadm-draft
+          TF_VAR_key_pair_name: depi-task
+          TF_VAR_enable_cluster_compute: "true"
+          TF_VAR_enable_nat_gateway: "true"
+          TF_VAR_enable_application_alb: "true"
+          TF_VAR_enable_ecr: "true"
+          TF_VAR_enable_ebs_csi_irsa: "false"
+          TF_VAR_enable_bastion_operator_policy: "false"
+          TF_VAR_github_oidc_provider_arn: arn:aws:iam::109573999710:oidc-provider/token.actions.githubusercontent.com
+          TF_VAR_github_repository: NorthstarEngineering/RAS-Backend
+        run: |
+          set -euo pipefail
+          terraform fmt -check -recursive
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=$STATE_BUCKET" \
+            -backend-config="key=$STATE_KEY" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+          terraform validate -no-color
+          terraform state list > "$RUNNER_TEMP/ras-kubeadm-state-list.txt"
+          test -s "$RUNNER_TEMP/ras-kubeadm-state-list.txt" || { echo 'The isolated kubeadm state is empty; refusing to infer a deployment.' >&2; exit 1; }
+          if grep -E 'infra/terraform/dev|terraform_state|github_oidc_provider' "$RUNNER_TEMP/ras-kubeadm-state-list.txt"; then
+            echo 'Unexpected shared or legacy resource found in kubeadm state.' >&2
+            exit 1
+          fi
+
+      - name: Capture stack outputs before planning teardown
+        id: stack
+        working-directory: infra/terraform/kubeadm
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "application_distribution_id=$(terraform output -raw application_distribution_id)" >> "$GITHUB_OUTPUT"
+          echo "ansible_ssm_bucket_name=$(terraform output -raw ansible_ssm_bucket_name)" >> "$GITHUB_OUTPUT"
+
+      - name: Create reviewed kubeadm-only destroy plan
+        working-directory: infra/terraform/kubeadm
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform plan -destroy -input=false -no-color -lock-timeout=5m -out="$RUNNER_TEMP/ras-kubeadm-destroy.tfplan"
+          terraform show -no-color "$RUNNER_TEMP/ras-kubeadm-destroy.tfplan" > "$RUNNER_TEMP/ras-kubeadm-destroy-plan.txt"
+          terraform show -json "$RUNNER_TEMP/ras-kubeadm-destroy.tfplan" > "$RUNNER_TEMP/ras-kubeadm-destroy-plan.json"
+          cat "$RUNNER_TEMP/ras-kubeadm-destroy-plan.txt" >> "$GITHUB_STEP_SUMMARY"
+          python - "$RUNNER_TEMP/ras-kubeadm-destroy-plan.json" "$DEPLOYMENT_SESSION_ID" "$STATE_BUCKET" <<'PY'
+          import json, sys
+          plan = json.load(open(sys.argv[1], encoding="utf-8"))
+          session, state_bucket = sys.argv[2], sys.argv[3]
+          allowed_types = {
+            "aws_vpc", "aws_subnet", "aws_internet_gateway", "aws_route_table", "aws_route",
+            "aws_route_table_association", "aws_security_group", "aws_vpc_security_group_ingress_rule",
+            "aws_vpc_security_group_egress_rule", "aws_eip", "aws_nat_gateway", "aws_instance",
+            "aws_iam_role", "aws_iam_role_policy", "aws_iam_role_policy_attachment",
+            "aws_iam_instance_profile", "aws_ecr_repository", "aws_ecr_lifecycle_policy",
+            "aws_lb", "aws_lb_target_group", "aws_lb_target_group_attachment", "aws_lb_listener",
+            "aws_cloudfront_cache_policy", "aws_cloudfront_origin_request_policy",
+            "aws_cloudfront_distribution", "aws_s3_bucket", "aws_s3_bucket_public_access_block",
+            "aws_s3_bucket_ownership_controls", "aws_s3_bucket_server_side_encryption_configuration"
+          }
+          untagged_child_types = {
+            "aws_route", "aws_route_table_association", "aws_lb_listener", "aws_lb_target_group_attachment",
+            "aws_iam_role_policy", "aws_iam_role_policy_attachment", "aws_ecr_lifecycle_policy",
+            "aws_s3_bucket_public_access_block", "aws_s3_bucket_ownership_controls",
+            "aws_s3_bucket_server_side_encryption_configuration"
+          }
+          deletes = [r for r in plan.get("resource_changes", []) if "delete" in r.get("change", {}).get("actions", [])]
+          if not deletes:
+            raise SystemExit("Destroy plan contains no deletions; refusing to call this a kubeadm teardown.")
+          for resource in deletes:
+            address, kind = resource.get("address", ""), resource.get("type", "")
+            before = resource.get("change", {}).get("before") or {}
+            tags = before.get("tags_all") or before.get("tags") or {}
+            if not address.startswith("aws_") or kind not in allowed_types:
+              raise SystemExit(f"Unexpected resource in kubeadm destroy plan: {address} ({kind})")
+            if kind == "aws_s3_bucket" and before.get("bucket") == state_bucket:
+              raise SystemExit("Refusing to delete the shared Terraform state bucket.")
+            if kind == "aws_iam_openid_connect_provider":
+              raise SystemExit("Refusing to delete the shared GitHub OIDC provider.")
+            if tags:
+              if tags.get("Project") != "RAS-Kubeadm-Temporary" or tags.get("DeploymentSession") != session or tags.get("Owner") != "NorthstarEngineering":
+                raise SystemExit(f"Ownership tag mismatch for {address}: {tags}")
+            elif kind not in untagged_child_types:
+              raise SystemExit(f"Resource {address} has no verifiable deployment ownership tags.")
+          print(f"Ownership guard passed for {len(deletes)} kubeadm-owned deletions.")
+          PY
+
+      - name: Upload reviewed destroy plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: ras-kubeadm-destroy-plan-${{ github.sha }}
+          path: ${{ runner.temp }}/ras-kubeadm-destroy-plan.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Apply kubeadm-only destroy plan
+        if: ${{ inputs.operation == 'kubeadm-destroy' }}
+        working-directory: infra/terraform/kubeadm
+        shell: bash
+        run: terraform apply -input=false -auto-approve -lock-timeout=5m "$RUNNER_TEMP/ras-kubeadm-destroy.tfplan"
+
+      - name: Verify stack resources are gone and shared Terraform state remains
+        if: ${{ inputs.operation == 'kubeadm-destroy' }}
+        shell: bash
+        env:
+          TRANSFER_BUCKET: ${{ steps.stack.outputs.ansible_ssm_bucket_name }}
+          DISTRIBUTION_ID: ${{ steps.stack.outputs.application_distribution_id }}
+        run: |
+          set -euo pipefail
+          test -z "$(terraform -chdir=infra/terraform/kubeadm state list)"
+          aws s3api head-bucket --bucket "$STATE_BUCKET"
+          if aws s3api head-bucket --bucket "$TRANSFER_BUCKET" >/dev/null 2>&1; then
+            echo 'Temporary SSM transfer bucket still exists after destroy.' >&2
+            exit 1
+          fi
+          if aws cloudfront get-distribution --id "$DISTRIBUTION_ID" >/dev/null 2>&1; then
+            echo 'CloudFront distribution still exists after destroy.' >&2
+            exit 1
+          fi
+          active_instances="$(aws ec2 describe-instances --region "$AWS_REGION" \
+            --filters "Name=tag:Project,Values=RAS-Kubeadm-Temporary" "Name=tag:DeploymentSession,Values=$DEPLOYMENT_SESSION_ID" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+            --query 'Reservations[].Instances[].InstanceId' --output text)"
+          test -z "$active_instances" || { echo "Kubeadm EC2 instances remain: $active_instances" >&2; exit 1; }
+          echo 'Kubeadm stack removed. Shared Terraform state bucket and legacy development stack remain untouched.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload teardown report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ras-kubeadm-termination-${{ github.sha }}
+          path: ${{ runner.temp }}/ras-kubeadm-destroy-plan.txt
+          if-no-files-found: warn
+          retention-days: 30
