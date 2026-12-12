@@ -47,7 +47,7 @@ Configure these in the repository's `development-publish` environment:
 
 ### Secrets
 
-- `TF_VAR_APP_SECRET_JSON`: one-line JSON object containing `JWT_SECRET` (at least 32 characters) and all ten database passwords:
+- `TF_VAR_APP_SECRET_JSON`: one-line JSON object containing `JWT_SECRET` (at least 32 characters), `GRAFANA_ADMIN_PASSWORD` (at least 20 characters), and all ten database passwords:
   `MIGRATION_DB_PASSWORD`, `AUTH_DB_PASSWORD`, `BRANCH_DB_PASSWORD`, `ATTENDANCE_DB_PASSWORD`, `MENU_DB_PASSWORD`, `INVENTORY_DB_PASSWORD`, `CENTRAL_KITCHEN_DB_PASSWORD`, `COST_DB_PASSWORD`, `SALES_DB_PASSWORD`, `TRANSFER_DB_PASSWORD`, and `REPORTS_DB_PASSWORD`. Each database password must be at least 20 characters.
 - `RAS_CEO_INITIAL_PASSWORD`: the initial CEO password selected for this deployment. It is injected at runtime only and is never stored in Terraform, SQL, or workflow source.
 - `FRONTEND_REPO_READ_TOKEN`: fine-grained token with read-only Contents permission for `NorthstarEngineering/RAS-Mobile-Frontend`.
