@@ -644,6 +644,18 @@ resource "aws_iam_role_policy" "github_terraform_kubeadm" {
         Resource = "${local.state_bucket_arn}/ansible-ssm/*"
       },
       {
+        Sid      = "ManageDedicatedKubeadmSsmTransferBucket"
+        Effect   = "Allow"
+        Action   = ["s3:CreateBucket", "s3:DeleteBucket", "s3:PutBucketPublicAccessBlock", "s3:PutBucketOwnershipControls", "s3:PutEncryptionConfiguration", "s3:PutBucketTagging", "s3:GetBucketLocation", "s3:GetBucketTagging", "s3:GetEncryptionConfiguration", "s3:GetBucketPublicAccessBlock", "s3:GetBucketOwnershipControls", "s3:ListBucket"]
+        Resource = "arn:aws:s3:::ras-kubeadm-ssm-109573999710-eu-west-3"
+      },
+      {
+        Sid      = "TransferTemporaryAnsiblePayloads"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = "arn:aws:s3:::ras-kubeadm-ssm-109573999710-eu-west-3/*"
+      },
+      {
         Sid      = "AllowLoadBalancerServiceLinkedRole"
         Effect   = "Allow"
         Action   = "iam:CreateServiceLinkedRole"
