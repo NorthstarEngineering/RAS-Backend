@@ -19,7 +19,7 @@
     kubernetes_minor: "1.36"
     kube_control_plane_endpoint: ""
     kube_pod_cidr: "10.244.0.0/16"
-    helm_version: "3.22.1"
+    helm_version: "3.22.2"
     helm_linux_amd64_sha256: ""
     cilium_chart_version: ""
     cilium_compatibility_verified: false
@@ -158,7 +158,7 @@
   vars:
     kube_control_plane_endpoint: ""
     kube_pod_cidr: "10.244.0.0/16"
-    helm_version: "3.22.1"
+    helm_version: "3.22.2"
     helm_linux_amd64_sha256: ""
     cilium_chart_version: ""
     cilium_compatibility_verified: false
@@ -407,7 +407,7 @@
     image_registry: ""
     image_repository_prefix: "ras-kubeadm-draft"
     image_tag: ""
-    helm_version: "3.22.1"
+    helm_version: "3.22.2"
     helm_linux_amd64_sha256: ""
   tasks:
     - name: Require a verified pinned Helm release
@@ -904,7 +904,7 @@
   become: true
   gather_facts: false
   vars:
-    helm_version: "3.22.1"
+    helm_version: "3.22.2"
     helm_linux_amd64_sha256: ""
     argocd_cli_version: "v3.6.6"
     argocd_cli_linux_amd64_sha256: ""
