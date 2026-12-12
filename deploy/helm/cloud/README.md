@@ -8,7 +8,7 @@ This directory contains the charts and Argo CD child Applications used by the ma
 - Database bootstrap and Goose migration Jobs.
 - Ten Go API deployments and ClusterIP Services.
 - Traefik ingress on HTTP NodePort 30080, reached only through the CloudFront-restricted ALB origin.
-- Prometheus and Grafana with local-path PVCs, blackbox exporter probes, and dashboard configuration.
+- Prometheus and Grafana with local-path PVCs, blackbox exporter probes, dashboard configuration, and a dedicated existingSecret for the Grafana administrator.
 - Loki single-binary deployment with local-path persistence.
 - Grafana Alloy collector that discovers Kubernetes pods and forwards container logs to Loki.
 - Flutter web frontend served by Nginx on port 8080.
