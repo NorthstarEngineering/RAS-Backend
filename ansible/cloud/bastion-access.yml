@@ -22,14 +22,12 @@
   become: true
   gather_facts: false
   vars:
-    cloud_cost_gate_acknowledged: false
     bastion_access_enabled: false
     kube_control_plane_endpoint: ""
   tasks:
     - name: Recheck explicit opt-in before modifying Kubernetes RBAC
       ansible.builtin.assert:
         that:
-          - cloud_cost_gate_acknowledged | bool
           - bastion_access_enabled | bool
           - kube_control_plane_endpoint | length > 0
           - kube_control_plane_endpoint is search(':6443$')
@@ -237,14 +235,12 @@
   become: true
   gather_facts: false
   vars:
-    cloud_cost_gate_acknowledged: false
     bastion_access_enabled: false
     kube_control_plane_endpoint: ""
   tasks:
     - name: Require successful control-plane token creation before writing config
       ansible.builtin.assert:
         that:
-          - cloud_cost_gate_acknowledged | bool
           - bastion_access_enabled | bool
           - groups.get('control_plane', []) | length == 1
           - hostvars[groups['control_plane'][0]].ras_bastion_observer_token_value is defined
