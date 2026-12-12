@@ -25,7 +25,6 @@ instance_types = {
 
 worker_count               = 2
 root_volume_gib            = 30
-application_cidr_allowlist = [] # CloudFront origin-facing prefix list controls ALB ingress
 # No custom ACM certificate is needed; CloudFront provides the public HTTPS endpoint.
 
 github_oidc_provider_arn = "arn:aws:iam::109573999710:oidc-provider/token.actions.githubusercontent.com"
