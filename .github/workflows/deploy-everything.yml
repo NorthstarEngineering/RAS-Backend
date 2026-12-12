@@ -510,6 +510,7 @@ jobs:
           jq -e '
             type == "object" and
             (.JWT_SECRET | type == "string" and length >= 32) and
+            (.GRAFANA_ADMIN_PASSWORD | type == "string" and length >= 20) and
             (.MIGRATION_DB_PASSWORD | type == "string" and length >= 20) and
             (.AUTH_DB_PASSWORD | type == "string" and length >= 20) and
             (.BRANCH_DB_PASSWORD | type == "string" and length >= 20) and
@@ -522,7 +523,7 @@ jobs:
             (.TRANSFER_DB_PASSWORD | type == "string" and length >= 20) and
             (.REPORTS_DB_PASSWORD | type == "string" and length >= 20)
           ' <<< "$APP_SECRET_JSON" >/dev/null || {
-            echo 'TF_VAR_APP_SECRET_JSON must contain all ten database passwords and a JWT_SECRET of at least 32 characters.' >&2
+            echo 'TF_VAR_APP_SECRET_JSON must contain all ten database passwords, GRAFANA_ADMIN_PASSWORD, and a JWT_SECRET of at least 32 characters.' >&2
             exit 1
           }
           [[ "${#CEO_INITIAL_PASSWORD}" -ge 10 && "$CEO_INITIAL_PASSWORD" =~ [A-Za-z] && "$CEO_INITIAL_PASSWORD" =~ [0-9] ]] || {
