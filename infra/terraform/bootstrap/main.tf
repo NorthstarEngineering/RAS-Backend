@@ -574,7 +574,7 @@ resource "aws_iam_role_policy" "github_terraform_kubeadm" {
         Effect = "Allow"
         Action = [
           "ec2:CreateVpc", "ec2:CreateInternetGateway", "ec2:CreateSubnet", "ec2:CreateRouteTable",
-          "ec2:CreateRoute", "ec2:CreateSecurityGroup", "ec2:CreateTags", "ec2:AllocateAddress",
+          "ec2:CreateSecurityGroup", "ec2:CreateTags", "ec2:AllocateAddress",
           "ec2:CreateNatGateway", "ec2:RunInstances", "ec2:CreateNetworkInterface", "ec2:CreateVolume"
         ]
         Resource = "*"
