@@ -28,7 +28,7 @@ The missing implementation has now been added to the PR source. **Do not merge u
 | CEO account | Implemented | Runtime secret injects `omar@gmail.com` and password from `RAS_CEO_INITIAL_PASSWORD`; explicit production-mode guarded bootstrap. Login check included. Secret must be configured by operator. |
 | All ten backend APIs | Implemented | ECR build/publish, Argo Application, and in-cluster health checks included. Runtime checks remain. |
 | Prometheus | Implemented | Argo chart, local-path PVC, and monitoring config included. Runtime target checks remain. |
-| Grafana | Implemented | Argo chart, local-path PVC, and Loki datasource included. Runtime login/query remains. |
+| Grafana | Implemented | Argo chart, local-path PVC, Loki datasource, and dedicated admin Secret sourced from `GRAFANA_ADMIN_PASSWORD` included. Runtime login/query remains. |
 | Blackbox exporter | Implemented | Argo chart and Prometheus Probe resources included; runtime target checks remain. |
 | Loki | Implemented | Single-binary chart and local-path PVC included. Runtime startup remains. |
 | Log collection | Implemented | Grafana Alloy discovers Kubernetes pods and forwards logs to Loki. Runtime ingestion/query remains. |
