@@ -553,6 +553,8 @@ jobs:
             echo 'The scoped kubeadm IAM policy has not been applied from infra/terraform/bootstrap. Apply the bootstrap change before running deployment.' >&2
             exit 1
           }
+          max_session_duration="$(aws iam get-role --role-name ras-backend-dev-github-terraform --query 'Role.MaxSessionDuration' --output text)"
+          test "$max_session_duration" -ge 14400 || { echo "Apply the bootstrap Terraform update: GitHub Terraform role MaxSessionDuration is $max_session_duration, expected at least 14400." >&2; exit 1; }
           echo "Verified account $account, region $AWS_REGION, state bucket, existing depi-task EC2 key pair, and kubeadm IAM policy."
 
       - uses: hashicorp/setup-terraform@v3
