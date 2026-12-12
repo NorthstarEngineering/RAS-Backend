@@ -741,7 +741,10 @@ jobs:
           account="$(aws sts get-caller-identity --query Account --output text)"
           registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
           prefix=ras-kubeadm-draft
-          tag="$GITHUB_SHA"
+          frontend_sha="$(git -C mobile rev-parse HEAD)"
+          tag="${GITHUB_SHA}-${frontend_sha:0:8}"
+          echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "FRONTEND_SHA=$frontend_sha" >> "$GITHUB_ENV"
           entries=(
             'ras-auth-api services/auth-api services/auth-api/Dockerfile'
             'ras-branch-api services/branch-api services/branch-api/Dockerfile'
@@ -772,7 +775,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          while IFS= read -r image; do docker push "$image"; done < "$RUNNER_TEMP/ras-kubeadm-images.txt"
+          while IFS= read -r image; do
+            repository="${image#*/}"
+            repository="${repository%:*}"
+            if aws ecr describe-images --region "$AWS_REGION" --repository-name "$repository" --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>&1; then
+              echo "Immutable image already exists; skipping push: $repository:$IMAGE_TAG"
+            else
+              docker push "$image"
+            fi
+          done < "$RUNNER_TEMP/ras-kubeadm-images.txt"
 
       - name: Restore the Terraform role for SSM and Ansible configuration
         uses: aws-actions/configure-aws-credentials@v4
@@ -792,7 +803,7 @@ jobs:
           CONTROL_PLANE_IP: ${{ steps.outputs.outputs.private_control_plane_ip }}
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check ansible-core==2.19.1 boto3 botocore
+          python -m pip install --disable-pip-version-check ansible-core==2.19.4 boto3 botocore
           ansible-galaxy collection install amazon.aws:==11.3.0
           curl -fsSLo "$RUNNER_TEMP/session-manager-plugin.deb" https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb
           sudo dpkg -i "$RUNNER_TEMP/session-manager-plugin.deb"
@@ -834,7 +845,7 @@ jobs:
             --arg ecr_provider_sha "$ecr_provider_sha" \
             --arg app_url "$APP_URL" \
             --arg registry "$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com" \
-            --arg image_tag "$GITHUB_SHA" \
+            --arg image_tag "$IMAGE_TAG" \
             '{
               kube_control_plane_endpoint:$endpoint,
               helm_version:"3.22.2",
@@ -876,7 +887,9 @@ jobs:
           {
             echo '# RAS kubeadm deployment report'
             echo
-            echo "- Commit: $GITHUB_SHA"
+            echo "- Backend commit: $GITHUB_SHA"
+            echo "- Frontend commit: $FRONTEND_SHA"
+            echo "- Immutable image tag: $IMAGE_TAG"
             echo "- Deployment session: $DEPLOYMENT_SESSION_ID"
             echo "- Application URL: $APPLICATION_URL"
             echo "- Bastion instance: ${{ steps.outputs.outputs.bastion_instance_id }}"
