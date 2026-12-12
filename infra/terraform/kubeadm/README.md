@@ -27,7 +27,7 @@ The shared state bucket is not part of this Terraform root and is never deleted 
 
 ## Kubernetes and application components
 
-The paired workflows configure kubeadm 1.36, Cilium 1.20, Helm 3.22.1, Argo CD, the Kubernetes ECR credential provider, and the Rancher local-path provisioner. Argo CD deploys PostgreSQL, migrations, all ten APIs, Traefik, Prometheus, Grafana, Loki, Grafana Alloy, and the Flutter frontend.
+The paired workflows configure kubeadm 1.36, Cilium 1.20.5, Helm 3.22.1, Argo CD, the Kubernetes ECR credential provider, and the Rancher local-path provisioner. Argo CD deploys PostgreSQL, migrations, all ten APIs, Traefik, Prometheus, Grafana, Loki, Grafana Alloy, and the Flutter frontend.
 
 PostgreSQL and monitoring PVCs use local-path on encrypted node root EBS volumes. This is not HA storage and is not an independent backup. The destroy workflow requires explicit database data-loss confirmation.
 
