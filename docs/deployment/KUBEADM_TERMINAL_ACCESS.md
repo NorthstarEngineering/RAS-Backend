@@ -33,12 +33,17 @@ terraform output -raw ec2_key_pair_name
 Keep this window open:
 
 ```powershell
-aws ssm start-session --region eu-west-3 --target $bastion --document-name AWS-StartPortForwardingSessionToRemoteHost --parameters "{\"host\":[\"$controlPlaneIp\"],\"portNumber\":[\"22\"],\"localPortNumber\":[\"2222\"]}"
+$Parameters = @{
+  host            = @("<CONTROL_PLANE_PRIVATE_IP>")
+  portNumber      = @("22")
+  localPortNumber = @("2222")
+} | ConvertTo-Json -Compress
+
+aws ssm start-session --region eu-west-3 --target <BASTION_INSTANCE_ID> `
+  --document-name AWS-StartPortForwardingSessionToRemoteHost `
+  --parameters $Parameters
 ```
-
-## Window 2: SSH from your terminal
-
-```powershell
+powershell
 $Pem = "$HOME\.ssh\depi-task.pem"
 ssh -i $Pem -p 2222 -o IdentitiesOnly=yes ubuntu@127.0.0.1
 ```
