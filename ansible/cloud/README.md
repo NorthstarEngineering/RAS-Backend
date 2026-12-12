@@ -7,7 +7,7 @@ The manual deployment workflow provisions EC2 with Terraform, waits for all node
 1. Validate the Bastion, one control plane, and worker inventory.
 2. Install containerd and Kubernetes 1.36 packages.
 3. Initialize the control plane and join workers.
-4. Install Cilium 1.20 from the pinned Helm chart.
+4. Install Cilium 1.20.5 from the pinned Helm chart.
 5. Install the official Kubernetes ECR credential-provider binary on every node and configure kubelet to obtain/refresh ECR credentials using the EC2 node role.
 6. Install the Rancher local-path provisioner and set its StorageClass reclaim policy to Retain.
 7. Install private Argo CD.
