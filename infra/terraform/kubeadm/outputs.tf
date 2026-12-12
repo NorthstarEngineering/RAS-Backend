@@ -1,6 +1,6 @@
 output "application_load_balancer_dns" {
-  value       = var.enable_application_alb ? aws_lb.application[0].dns_name : "DISABLED — use the documented SSM tunnel for private access"
-  description = "Public ALB origin DNS; ingress is restricted to CloudFront origin-facing addresses."
+  value       = var.enable_application_alb ? aws_lb.application[0].dns_name : "DISABLED"
+  description = "ALB origin DNS; inbound HTTP is restricted to CloudFront origin-facing addresses."
 }
 output "control_plane_instance_id" {
   value       = var.enable_cluster_compute ? aws_instance.control_plane[0].id : "DISABLED"
