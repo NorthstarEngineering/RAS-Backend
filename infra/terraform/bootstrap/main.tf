@@ -547,9 +547,8 @@ resource "aws_iam_role_policy" "github_terraform_kubeadm" {
       {
         Sid      = "ReadOnlyRegionalDiscovery"
         Effect   = "Allow"
-        Action   = ["sts:GetCallerIdentity", "ec2:Describe*", "elasticloadbalancing:Describe*", "ssm:GetParameter", "ssm:DescribeParameters", "iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:GetInstanceProfile", "iam:ListInstanceProfilesForRole", "iam:ListOpenIDConnectProviders", "iam:GetOpenIDConnectProvider", "ecr:DescribeRepositories", "ecr:ListTagsForResource"]
+        Action   = ["sts:GetCallerIdentity", "ec2:Describe*", "elasticloadbalancing:Describe*", "ssm:GetParameter", "ssm:DescribeParameters", "ssm:DescribeInstanceInformation", "iam:GetRole", "iam:GetRolePolicy", "iam:GetPolicy", "iam:ListPolicyVersions", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:GetInstanceProfile", "iam:ListInstanceProfilesForRole", "iam:ListOpenIDConnectProviders", "iam:GetOpenIDConnectProvider", "ecr:DescribeRepositories", "ecr:ListTagsForResource"]
         Resource = "*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = var.aws_region } }
       },
       {
         Sid      = "KubeadmStateBucketMetadata"
@@ -571,23 +570,45 @@ resource "aws_iam_role_policy" "github_terraform_kubeadm" {
         Resource = "${local.state_bucket_arn}/ras-kubeadm/terraform.tfstate.tflock"
       },
       {
-        Sid    = "CreateAndConfigureKubeadmRegionalResources"
+        Sid    = "CreateTaggedKubeadmRegionalResources"
         Effect = "Allow"
         Action = [
           "ec2:CreateVpc", "ec2:CreateInternetGateway", "ec2:CreateSubnet", "ec2:CreateRouteTable",
-          "ec2:CreateRoute", "ec2:CreateSecurityGroup", "ec2:AuthorizeSecurityGroupIngress",
-          "ec2:AuthorizeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress", "ec2:RevokeSecurityGroupEgress",
-          "ec2:CreateTags", "ec2:DeleteTags", "ec2:ModifyVpcAttribute", "ec2:ModifySubnetAttribute",
-          "ec2:AttachInternetGateway", "ec2:DetachInternetGateway", "ec2:AssociateRouteTable",
-          "ec2:DisassociateRouteTable", "ec2:AllocateAddress", "ec2:ReleaseAddress",
-          "ec2:CreateNatGateway", "ec2:DeleteNatGateway", "ec2:RunInstances", "ec2:TerminateInstances",
-          "ec2:ModifyInstanceAttribute", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteRouteTable",
-          "ec2:DeleteInternetGateway", "ec2:DeleteVpc", "ec2:DeleteRoute", "ec2:CreateNetworkInterface",
-          "ec2:DeleteNetworkInterface", "ec2:CreateVolume", "ec2:AttachVolume", "ec2:DetachVolume", "ec2:DeleteVolume"
+          "ec2:CreateRoute", "ec2:CreateSecurityGroup", "ec2:CreateTags", "ec2:AllocateAddress",
+          "ec2:CreateNatGateway", "ec2:RunInstances", "ec2:CreateNetworkInterface", "ec2:CreateVolume"
         ]
         Resource = "*"
         Condition = {
-          StringEquals = { "aws:RequestedRegion" = var.aws_region }
+          StringEquals = {
+            "aws:RequestedRegion"   = var.aws_region
+            "aws:RequestTag/Project" = "RAS-Kubeadm-Temporary"
+            "aws:RequestTag/Owner"   = "NorthstarEngineering"
+          }
+          StringLike = { "aws:RequestTag/DeploymentSession" = "ras-kubeadm-*" }
+        }
+      },
+      {
+        Sid    = "ConfigureAndDeleteOnlyTaggedKubeadmResources"
+        Effect = "Allow"
+        Action = [
+          "ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress",
+          "ec2:RevokeSecurityGroupIngress", "ec2:RevokeSecurityGroupEgress",
+          "ec2:DeleteTags", "ec2:ModifyVpcAttribute", "ec2:ModifySubnetAttribute",
+          "ec2:AttachInternetGateway", "ec2:DetachInternetGateway", "ec2:AssociateRouteTable",
+          "ec2:DisassociateRouteTable", "ec2:CreateRoute", "ec2:DeleteRoute",
+          "ec2:ReleaseAddress", "ec2:DeleteNatGateway", "ec2:TerminateInstances",
+          "ec2:ModifyInstanceAttribute", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet",
+          "ec2:DeleteRouteTable", "ec2:DeleteInternetGateway", "ec2:DeleteVpc",
+          "ec2:DeleteNetworkInterface", "ec2:AttachVolume", "ec2:DetachVolume", "ec2:DeleteVolume"
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = var.aws_region
+            "ec2:ResourceTag/Project" = "RAS-Kubeadm-Temporary"
+            "ec2:ResourceTag/Owner" = "NorthstarEngineering"
+          }
+          StringLike = { "ec2:ResourceTag/DeploymentSession" = "ras-kubeadm-*" }
         }
       },
       {
@@ -606,6 +627,7 @@ resource "aws_iam_role_policy" "github_terraform_kubeadm" {
           "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/ras-kubeadm-*",
           "arn:aws:iam::${data.aws_caller_identity.current.account_id}:instance-profile/ras-kubeadm-*"
         ]
+        Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } }
       },
       {
         Sid      = "ManageKubeadmEcrRepositories"
@@ -619,41 +641,60 @@ resource "aws_iam_role_policy" "github_terraform_kubeadm" {
         Resource = "arn:aws:ecr:${var.aws_region}:${data.aws_caller_identity.current.account_id}:repository/ras-kubeadm-*"
       },
       {
-        Sid      = "ManageKubeadmLoadBalancing"
+        Sid      = "ManageKubeadmLoadBalancersOnly"
         Effect   = "Allow"
         Action   = ["elasticloadbalancing:*"]
-        Resource = "arn:aws:elasticloadbalancing:${var.aws_region}:${data.aws_caller_identity.current.account_id}:*"
+        Resource = [
+          "arn:aws:elasticloadbalancing:${var.aws_region}:${data.aws_caller_identity.current.account_id}:loadbalancer/app/ras-kubeadm-*/*",
+          "arn:aws:elasticloadbalancing:${var.aws_region}:${data.aws_caller_identity.current.account_id}:targetgroup/ras-kubeadm-*/*",
+          "arn:aws:elasticloadbalancing:${var.aws_region}:${data.aws_caller_identity.current.account_id}:listener/app/ras-kubeadm-*/*/*",
+          "arn:aws:elasticloadbalancing:${var.aws_region}:${data.aws_caller_identity.current.account_id}:listener-rule/app/ras-kubeadm-*/*/*/*"
+        ]
       },
       {
-        Sid      = "ManageKubeadmCloudFrontDistributionAndPolicies"
+        Sid      = "ManageKubeadmCloudFrontResources"
         Effect   = "Allow"
         Action   = ["cloudfront:*"]
-        Resource = "*"
+        Resource = [
+          "arn:aws:cloudfront::${data.aws_caller_identity.current.account_id}:distribution/*",
+          "arn:aws:cloudfront::${data.aws_caller_identity.current.account_id}:cache-policy/*",
+          "arn:aws:cloudfront::${data.aws_caller_identity.current.account_id}:origin-request-policy/*"
+        ]
       },
       {
-        Sid      = "UseSsmForKubeadmBootstrapAndAnsible"
+        Sid      = "StartSsmSessionsOnlyOnKubeadmInstances"
         Effect   = "Allow"
-        Action   = ["ssm:DescribeInstanceInformation", "ssm:StartSession", "ssm:SendCommand", "ssm:GetCommandInvocation", "ssm:ListCommandInvocations", "ssm:TerminateSession", "ssm:ResumeSession"]
-        Resource = "*"
-        Condition = { StringEquals = { "aws:RequestedRegion" = var.aws_region } }
+        Action   = "ssm:StartSession"
+        Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = var.aws_region
+            "ssm:resourceTag/Project" = "RAS-Kubeadm-Temporary"
+          }
+          StringLike = { "ssm:resourceTag/DeploymentSession" = "ras-kubeadm-*" }
+        }
       },
       {
-        Sid      = "TransferAnsiblePayloadsThroughStateBucketPrefix"
+        Sid      = "UseSessionManagerDocumentsAndOwnSessions"
+        Effect   = "Allow"
+        Action   = ["ssm:StartSession", "ssm:TerminateSession", "ssm:ResumeSession"]
+        Resource = [
+          "arn:aws:ssm:${var.aws_region}::document/AWS-StartInteractiveCommand",
+          "arn:aws:ssm:${var.aws_region}::document/AWS-StartSession",
+          "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:session/*"
+        ]
+      },
+      {
+        Sid      = "TransferAnsiblePayloadsToDedicatedBucket"
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-        Resource = "${local.state_bucket_arn}/ansible-ssm/*"
+        Resource = "arn:aws:s3:::ras-kubeadm-ssm-109573999710-eu-west-3/*"
       },
       {
         Sid      = "ManageDedicatedKubeadmSsmTransferBucket"
         Effect   = "Allow"
         Action   = ["s3:CreateBucket", "s3:DeleteBucket", "s3:PutBucketPublicAccessBlock", "s3:PutBucketOwnershipControls", "s3:PutEncryptionConfiguration", "s3:PutBucketTagging", "s3:GetBucketLocation", "s3:GetBucketTagging", "s3:GetEncryptionConfiguration", "s3:GetBucketPublicAccessBlock", "s3:GetBucketOwnershipControls", "s3:ListBucket"]
         Resource = "arn:aws:s3:::ras-kubeadm-ssm-109573999710-eu-west-3"
-      },
-      {
-        Sid      = "TransferTemporaryAnsiblePayloads"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-        Resource = "arn:aws:s3:::ras-kubeadm-ssm-109573999710-eu-west-3/*"
       },
       {
         Sid      = "AllowLoadBalancerServiceLinkedRole"
