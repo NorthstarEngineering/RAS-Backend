@@ -621,12 +621,18 @@ resource "aws_iam_role_policy" "github_terraform_kubeadm" {
           "iam:TagInstanceProfile", "iam:UntagInstanceProfile", "iam:AddRoleToInstanceProfile",
           "iam:RemoveRoleFromInstanceProfile", "iam:DeleteInstanceProfile", "iam:GetRole",
           "iam:GetInstanceProfile", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
-          "iam:ListInstanceProfilesForRole", "iam:PassRole"
+          "iam:ListInstanceProfilesForRole"
         ]
         Resource = [
           "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/ras-kubeadm-*",
           "arn:aws:iam::${data.aws_caller_identity.current.account_id}:instance-profile/ras-kubeadm-*"
         ]
+      },
+      {
+        Sid      = "PassOnlyKubeadmNodeRolesToEc2"
+        Effect   = "Allow"
+        Action   = "iam:PassRole"
+        Resource = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/ras-kubeadm-*"
         Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } }
       },
       {
