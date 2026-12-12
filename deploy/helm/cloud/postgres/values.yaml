@@ -5,7 +5,7 @@ username: migration_admin
 existingSecret: ras-cloud-secrets
 passwordKey: MIGRATION_DB_PASSWORD
 tlsSecret: ras-postgres-server-tls
-storageClassName: gp3-encrypted-retain
+storageClassName: local-path
 storage: 30Gi
 deploymentSessionId: ras-kubeadm-20261207-run-01
 deploymentOwner: NorthstarEngineering
