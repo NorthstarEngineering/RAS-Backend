@@ -803,7 +803,7 @@ jobs:
           CONTROL_PLANE_IP: ${{ steps.outputs.outputs.private_control_plane_ip }}
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check ansible-core==2.19.4 boto3 botocore
+          python -m pip install --disable-pip-version-check ansible-core==2.19.4 boto3==1.40.46 botocore==1.40.46
           ansible-galaxy collection install amazon.aws:==11.3.0
           curl -fsSLo "$RUNNER_TEMP/session-manager-plugin.deb" https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb
           sudo dpkg -i "$RUNNER_TEMP/session-manager-plugin.deb"
