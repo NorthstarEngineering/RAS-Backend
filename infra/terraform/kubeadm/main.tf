@@ -1,4 +1,9 @@
+data "aws_ssm_parameter" "ubuntu_2404_ami" {
+  name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
+}
+
 locals {
+  resolved_ami_id = var.ami_id != "" ? var.ami_id : data.aws_ssm_parameter.ubuntu_2404_ami.value
   public_subnets  = { for i, cidr in var.public_subnet_cidrs : tostring(i) => cidr }
   private_subnets = { for i, cidr in var.private_subnet_cidrs : tostring(i) => cidr }
   ecr_repositories = toset([
@@ -291,7 +296,7 @@ resource "aws_iam_instance_profile" "bastion" {
 
 resource "aws_instance" "bastion" {
   count                       = var.enable_cluster_compute ? 1 : 0
-  ami                         = var.ami_id
+  ami                         = local.resolved_ami_id
   key_name                    = var.key_pair_name
   instance_type               = var.instance_types.bastion
   subnet_id                   = aws_subnet.private["0"].id
@@ -326,7 +331,7 @@ resource "aws_instance" "bastion" {
 
 resource "aws_instance" "control_plane" {
   count                       = var.enable_cluster_compute ? 1 : 0
-  ami                         = var.ami_id
+  ami                         = local.resolved_ami_id
   key_name                    = var.key_pair_name
   instance_type               = var.instance_types.control_plane
   subnet_id                   = aws_subnet.private["0"].id
@@ -361,7 +366,7 @@ resource "aws_instance" "control_plane" {
 
 resource "aws_instance" "workers" {
   count                       = var.enable_cluster_compute ? var.worker_count : 0
-  ami                         = var.ami_id
+  ami                         = local.resolved_ami_id
   key_name                    = var.key_pair_name
   instance_type               = var.instance_types.worker
   subnet_id                   = aws_subnet.private[tostring(count.index % length(var.private_subnet_cidrs))].id
