@@ -1,3 +1,5 @@
+data "aws_caller_identity" "current" {}
+
 data "aws_ec2_managed_prefix_list" "cloudfront_origin_facing" {
   name = "com.amazonaws.global.cloudfront.origin-facing"
 }
@@ -16,6 +18,37 @@ locals {
     "ras-reports-api", "ras-inventory-api", "ras-db-migrations", "ras-frontend"
   ])
   private_instance_arns = "arn:aws:ec2:${var.aws_region}:*:instance/*"
+}
+
+resource "aws_s3_bucket" "ansible_ssm" {
+  bucket        = "ras-kubeadm-ssm-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
+  force_destroy = true
+  tags = {
+    Name              = "ras-kubeadm-ssm-transfer"
+    Project           = "RAS-Kubeadm-Temporary"
+    DeploymentSession = var.deployment_session_id
+    Owner             = var.deployment_owner
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "ansible_ssm" {
+  bucket                  = aws_s3_bucket.ansible_ssm.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "ansible_ssm" {
+  bucket = aws_s3_bucket.ansible_ssm.id
+  rule { object_ownership = "BucketOwnerEnforced" }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "ansible_ssm" {
+  bucket = aws_s3_bucket.ansible_ssm.id
+  rule {
+    apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
+  }
 }
 
 resource "aws_vpc" "cluster" {
