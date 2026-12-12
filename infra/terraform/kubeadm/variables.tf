@@ -130,9 +130,9 @@ variable "worker_count" {
   }
 }
 variable "root_volume_gib" {
-  description = "Encrypted gp3 root volume size per EC2 instance."
+  description = "Encrypted gp3 root volume size per EC2 instance; local-path PVCs share worker-node disk."
   type        = number
-  default     = 30
+  default     = 80
 }
 variable "github_oidc_provider_arn" {
   description = "Existing GitHub OIDC provider ARN; this root will not create a shared provider."
