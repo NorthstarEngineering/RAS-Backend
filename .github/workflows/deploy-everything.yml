@@ -761,9 +761,6 @@ jobs:
         run: |
           set -euo pipefail
           while IFS= read -r image; do docker push "$image"; done < "$RUNNER_TEMP/ras-kubeadm-images.txt"
-          ecr_password="$(aws ecr get-login-password --region "$AWS_REGION")"
-          echo "::add-mask::$ecr_password"
-          echo "RAS_ECR_PASSWORD=$ecr_password" >> "$GITHUB_ENV"
 
       - name: Restore the Terraform role for SSM and Ansible configuration
         uses: aws-actions/configure-aws-credentials@v4
@@ -814,11 +811,14 @@ jobs:
           argocd_sha="$(sha256sum "$RUNNER_TEMP/argocd-linux-amd64" | awk '{print $1}')"
           curl -fsSLo "$RUNNER_TEMP/awscliv2.zip" https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
           aws_cli_sha="$(sha256sum "$RUNNER_TEMP/awscliv2.zip" | awk '{print $1}')"
+          curl -fsSLo "$RUNNER_TEMP/ecr-credential-provider" https://artifacts.k8s.io/binaries/cloud-provider-aws/v1.36.0/linux/amd64/ecr-credential-provider-linux-amd64
+          ecr_provider_sha="$(sha256sum "$RUNNER_TEMP/ecr-credential-provider" | awk '{print $1}')"
           jq -n \
             --arg endpoint "$CONTROL_PLANE_IP:6443" \
             --arg helm_sha "$helm_sha" \
             --arg argocd_sha "$argocd_sha" \
             --arg aws_cli_sha "$aws_cli_sha" \
+            --arg ecr_provider_sha "$ecr_provider_sha" \
             --arg app_url "$APP_URL" \
             --arg registry "$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com" \
             --arg image_tag "$GITHUB_SHA" \
@@ -832,6 +832,8 @@ jobs:
               argocd_cli_linux_amd64_sha256:$argocd_sha,
               aws_cli_archive_url:"https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip",
               aws_cli_archive_sha256:$aws_cli_sha,
+              ecr_credential_provider_url:"https://artifacts.k8s.io/binaries/cloud-provider-aws/v1.36.0/linux/amd64/ecr-credential-provider-linux-amd64",
+              ecr_credential_provider_sha256:$ecr_provider_sha,
               git_repository_url:"https://github.com/NorthstarEngineering/RAS-Backend.git",
               git_repository_revision:"main",
               argocd_bootstrap_enabled:true,
