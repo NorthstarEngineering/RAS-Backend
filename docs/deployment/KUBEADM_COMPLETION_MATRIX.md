@@ -19,7 +19,7 @@ The missing implementation has now been added to the PR source. **Do not merge u
 | EC2 VPC, NAT, Bastion, control plane, workers | Implemented | Terraform plan/apply and SSM Online checks are in the workflow; AWS provisioning is runtime-only. |
 | kubeadm Kubernetes 1.36 | Implemented | Ansible bootstrap and worker join are automated; runtime cluster validation remains. |
 | Cilium 1.20.5 | Implemented | Version and compatibility assertion are passed to Ansible; runtime CNI health remains. |
-| Helm 3.22.1 | Implemented | Workflow computes archive checksum and Ansible verifies installation. |
+| Helm 3.22.2 | Implemented | Workflow computes archive checksum and Ansible verifies installation. |
 | Argo CD | Implemented | Private install, root Application bootstrap, child Application sync/health wait included. Runtime reconciliation remains. |
 | Dedicated SSM transfer bucket | Implemented | Encrypted, public-access-blocked, non-versioned bucket is separate from Terraform state and removed by teardown. |
 | ECR publishing and private image pulls | Implemented | Immutable images for ten APIs, migration runner, and frontend; kubelet ECR credential provider uses node role. Runtime pull test remains. |
