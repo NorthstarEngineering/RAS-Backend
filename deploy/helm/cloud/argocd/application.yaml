@@ -13,6 +13,9 @@ spec:
       values: |
         gitRepositoryURL: https://github.com/NorthstarEngineering/RAS-Backend.git
         targetRevision: main
+        imageRegistry: REPLACE_ECR_REGISTRY
+        imageRepositoryPrefix: ras-kubeadm-draft
+        imageTag: REPLACE_IMAGE_TAG
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd
