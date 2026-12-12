@@ -1,28 +1,31 @@
 # Cloud kubeadm Ansible automation
 
-This directory contains host configuration for a private self-managed kubeadm cluster. The explicit Free Tier eligibility gate has been removed as requested. Normal operational safeguards remain: exact target inventory, supported Ubuntu version, pinned component checksums, and compatibility checks.
+The manual deployment workflow provisions EC2 with Terraform, waits for all nodes to become SSM Online, then runs this playbook using the `amazon.aws.aws_ssm` connection plugin. A dedicated encrypted, non-versioned S3 transfer bucket is used for temporary Ansible module files; it is separate from the Terraform state bucket.
 
-## Playbook sequence
+## Bootstrap sequence
 
-`site.yml` is intended to:
+1. Validate the Bastion, one control plane, and worker inventory.
+2. Install containerd and Kubernetes 1.36 packages.
+3. Initialize the control plane and join workers.
+4. Install Cilium 1.20 from the pinned Helm chart.
+5. Install the official Kubernetes ECR credential-provider binary on every node and configure kubelet to obtain/refresh ECR credentials using the EC2 node role.
+6. Install the Rancher local-path provisioner and set its StorageClass reclaim policy to Retain.
+7. Install private Argo CD.
+8. Create the application namespace, runtime Secret, and PostgreSQL CA/server TLS Secrets.
+9. Apply the root Argo CD Application with immutable ECR registry, repository prefix, and commit SHA.
+10. Wait for all child Applications, PostgreSQL, and all ten API health endpoints.
 
-1. Validate one Bastion, one control plane, and at least one worker.
-2. Install containerd and Kubernetes packages on nodes.
-3. Initialize one kubeadm control plane.
-4. Install Cilium from a pinned Helm chart.
-5. Join workers using short-lived kubeadm tokens hidden by Ansible `no_log`.
-6. Install Argo CD with private ClusterIP services and apply the root GitOps Application.
-7. Install optional administration tools on Bastion when that play is included.
+## Security and credentials
 
-The playbook has not been executed against the AWS instances. The automated workflow still needs to provide a working private-node transport and all required pinned checksum/compatibility variables. The existing laptop access path uses SSM and the local `depi-task.pem`; do not commit that PEM.
+- The private `depi-task.pem` is never transferred to GitHub Actions or committed.
+- The initial CEO password comes from GitHub environment secret `RAS_CEO_INITIAL_PASSWORD`; it is merged into the Kubernetes Secret at runtime only.
+- `TF_VAR_APP_SECRET_JSON` provides the JWT secret and database passwords.
+- PostgreSQL server TLS uses a private CA and a certificate SAN for `postgres.ras.svc.cluster.local`.
+- Argo CD, Kubernetes API, Grafana, and PostgreSQL remain private. Use SSM port forwarding for administration.
+- ECR pulls use the node IAM role and kubelet credential provider, not an expiring 12-hour static imagePullSecret.
 
-## Remaining cloud integration
+See [KUBEADM_FULL_BUILD_WORKFLOW.md](../../docs/deployment/KUBEADM_FULL_BUILD_WORKFLOW.md) for exact variables, secrets, and workflow dispatch instructions.
 
-- GitHub Actions OIDC role permissions for the dedicated kubeadm Terraform state and resource lifecycle.
-- Tested SSM-to-Ansible connectivity from the GitHub runner to private instances.
-- EBS CSI and the `gp3-encrypted-retain` StorageClass required by the PostgreSQL and monitoring charts.
-- Creation of the Kubernetes application Secret from the GitHub environment secret, including CEO seed values.
-- Argo child Application sync and health verification.
-- Loki, frontend deployment, application endpoint, and complete deploy/destroy workflows.
+## Validation boundary
 
-The current status is maintained in [KUBEADM_COMPLETION_MATRIX.md](../../docs/deployment/KUBEADM_COMPLETION_MATRIX.md). Static Ansible syntax validation and live cloud execution remain outstanding.
+Ansible syntax validation and runtime execution are separate. The workflow runs syntax-check before connecting to the private nodes. The actual kubeadm join, Argo reconciliation, storage, PostgreSQL migration, and API smoke tests are only proven by a successful manual deployment run.
