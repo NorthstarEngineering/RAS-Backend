@@ -816,8 +816,8 @@
             curl -fsS http://reports-api:9009/health
             curl -fsS http://inventory-api:9010/healthz
             echo "All ten API health endpoints returned success."
-            curl -fsS http://prometheus-kube-prometheus-prometheus.monitoring.svc:9090/-/ready >/dev/null
-            curl -fsS http://prometheus-grafana.monitoring.svc/api/health | grep -q '"database":"ok"'
+            curl -fsS http://kube-prometheus-stack-kube-prometheus-prometheus.monitoring.svc:9090/-/ready >/dev/null
+            curl -fsS http://kube-prometheus-stack-grafana.monitoring.svc/api/health | grep -q '"database":"ok"'
             curl -fsS http://loki.monitoring.svc:3100/ready >/dev/null
             for attempt in $(seq 1 30); do
               labels="$(curl -fsS http://loki.monitoring.svc:3100/loki/api/v1/label/namespace/values || true)"
