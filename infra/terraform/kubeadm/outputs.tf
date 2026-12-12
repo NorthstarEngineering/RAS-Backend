@@ -43,3 +43,8 @@ output "application_url" {
   value       = var.enable_application_alb ? "https://${aws_cloudfront_distribution.application[0].domain_name}" : "DISABLED"
   description = "HTTPS CloudFront URL for the Flutter frontend and API ingress."
 }
+
+output "github_publish_role_arn" {
+  value       = var.enable_ecr ? aws_iam_role.github_publish[0].arn : "DISABLED"
+  description = "GitHub OIDC role for immutable ECR image publishing from the main branch deployment workflow."
+}
