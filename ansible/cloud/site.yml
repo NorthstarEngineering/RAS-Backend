@@ -285,8 +285,18 @@
       when: not worker_kubelet_config.stat.exists
       no_log: true
 
-- name: Install local-path dynamic storage before application PVCs
-  hosts: control_plane
+- name: Configure kubelet ECR credential provider on all cluster nodes
+  hosts: kube_cluster
+  become: true
+  gather_facts: false
+  vars:
+    ecr_credential_provider_url: "https://artifacts.k8s.io/binaries/cloud-provider-aws/v1.36.0/linux/amd64/ecr-credential-provider-linux-amd64"
+    ecr_credential_provider_sha256: ""
+  tasks:
+    - name: Require a verified ECR credential provider checksum
+      ansible.builtin.assert:
+        that:
+          - ecr_credential_provider_sha256 is match('^[a-fA-F0-9]{64}  hosts: control_plane
   become: true
   gather_facts: false
   tasks:
@@ -552,50 +562,631 @@
       changed_when: false
       when: argocd_bootstrap_enabled | bool
 
-    - name: Load short-lived ECR pull token from the protected workflow environment
-      ansible.builtin.set_fact:
-        ras_ecr_password: "{{ lookup('env', 'RAS_ECR_PASSWORD') }}"
+    - name: Write protected Kubernetes Secret manifest
+      ansible.builtin.copy:
+        dest: /etc/ras/ras-cloud-secrets.yaml
+        owner: root
+        group: root
+        mode: "0600"
+        content: "{{ {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'ras-cloud-secrets', 'namespace': 'ras'}, 'type': 'Opaque', 'stringData': ras_app_secret_data} | to_nice_yaml }}"
       no_log: true
       when: argocd_bootstrap_enabled | bool
 
-    - name: Require a current ECR pull token
-      ansible.builtin.assert:
-        that:
-          - ras_ecr_password | length > 0
-          - image_registry | length > 0
-        fail_msg: "A short-lived ECR pull token and registry are required before scheduling private images."
-      no_log: true
-      when: argocd_bootstrap_enabled | bool
-
-    - name: Create or refresh the namespace ECR image-pull Secret
-      ansible.builtin.shell: |
-        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras create secret docker-registry ras-ecr-pull \
-          --docker-server="{{ image_registry }}" --docker-username=AWS --docker-password="$RAS_ECR_PASSWORD" \
-          --dry-run=client -o yaml | kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f -
-      args:
-        executable: /bin/bash
-      environment:
-        RAS_ECR_PASSWORD: "{{ ras_ecr_password }}"
+    - name: Apply the protected application Secret
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - apply
+          - -f
+          - /etc/ras/ras-cloud-secrets.yaml
       no_log: true
       changed_when: true
       when: argocd_bootstrap_enabled | bool
 
-    - name: Attach the ECR pull Secret to the namespace default ServiceAccount
+    - name: Remove temporary application Secret manifest
+      ansible.builtin.file:
+        path: /etc/ras/ras-cloud-secrets.yaml
+        state: absent
+      no_log: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Generate a self-signed PostgreSQL TLS certificate with the service DNS SAN
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -nodes
+          - -newkey
+          - rsa:2048
+          - -keyout
+          - /etc/ras/postgres-tls.key
+          - -out
+          - /etc/ras/postgres-tls.crt
+          - -days
+          - "365"
+          - -subj
+          - /CN=postgres.ras.svc.cluster.local
+          - -addext
+          - subjectAltName=DNS:postgres.ras.svc.cluster.local
+      args:
+        creates: /etc/ras/postgres-tls.crt
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Protect PostgreSQL TLS private key
+      ansible.builtin.file:
+        path: /etc/ras/postgres-tls.key
+        owner: root
+        group: root
+        mode: "0600"
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Create or update PostgreSQL server TLS Secret
+      ansible.builtin.shell: |
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras create secret tls ras-postgres-server-tls \
+          --cert=/etc/ras/postgres-tls.crt --key=/etc/ras/postgres-tls.key \
+          --dry-run=client -o yaml | kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f -
+      args:
+        executable: /bin/bash
+      no_log: true
+      changed_when: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Create or update PostgreSQL client CA Secret
+      ansible.builtin.shell: |
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras create secret generic ras-postgres-client-ca \
+          --from-file=ca.crt=/etc/ras/postgres-tls.crt \
+          --dry-run=client -o yaml | kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f -
+      args:
+        executable: /bin/bash
+      no_log: true
+      changed_when: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Copy the root Application template without credentials
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../deploy/helm/cloud/argocd/application.yaml"
+        dest: /etc/ras/argocd-root-application.yaml
+        owner: root
+        group: root
+        mode: "0600"
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Replace repository URL in the root and child Helm values
+      ansible.builtin.replace:
+        path: /etc/ras/argocd-root-application.yaml
+        regexp: 'https://github.com/NorthstarEngineering/RAS-Backend\.git'
+        replace: "{{ git_repository_url | to_json }}"
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Replace ECR registry, repository prefix, and immutable image tag
+      ansible.builtin.replace:
+        path: /etc/ras/argocd-root-application.yaml
+        regexp: "{{ item.pattern }}"
+        replace: "{{ item.value }}"
+      loop:
+        - { pattern: "REPLACE_ECR_REGISTRY", value: "{{ image_registry }}" }
+        - { pattern: "ras-kubeadm-draft", value: "{{ image_repository_prefix }}" }
+        - { pattern: "REPLACE_IMAGE_TAG", value: "{{ image_tag }}" }
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Set the requested revision for the root and child Applications
+      ansible.builtin.replace:
+        path: /etc/ras/argocd-root-application.yaml
+        regexp: 'targetRevision: main'
+        replace: "targetRevision: {{ git_repository_revision | to_json }}"
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Require non-empty immutable image coordinates
+      ansible.builtin.assert:
+        that:
+          - image_registry | length > 0
+          - image_tag | length >= 7
+          - image_repository_prefix | length > 0
+        fail_msg: "The ECR registry, repository prefix, and immutable commit tag must be provided."
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Apply the Argo root Application only after its external credential is verified
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - apply
+          - -f
+          - /etc/ras/argocd-root-application.yaml
+      register: argocd_root_apply
+      changed_when: "'created' in argocd_root_apply.stdout or 'configured' in argocd_root_apply.stdout"
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Wait until all required Argo CD child applications are Healthy
+      ansible.builtin.shell: |
+        set -euo pipefail
+        required=(ras-cloud-ingress-controller ras-cloud-postgres ras-cloud-database-jobs ras-cloud-apis ras-cloud-monitoring ras-cloud-loki ras-cloud-frontend ras-cloud-observability-config)
+        for attempt in $(seq 1 90); do
+          healthy=0
+          for app in "${required[@]}"; do
+            status="$(kubectl --kubeconfig /etc/kubernetes/admin.conf -n argocd get application "$app" -o jsonpath='{.status.health.status}' 2>/dev/null || true)"
+            sync="$(kubectl --kubeconfig /etc/kubernetes/admin.conf -n argocd get application "$app" -o jsonpath='{.status.sync.status}' 2>/dev/null || true)"
+            if [ "$status" = Healthy ] && [ "$sync" = Synced ]; then healthy=$((healthy + 1)); fi
+          done
+          if [ "$healthy" -eq "${#required[@]}" ]; then exit 0; fi
+          sleep 20
+        done
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n argocd get applications
+        exit 1
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Wait for PostgreSQL StatefulSet readiness
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - -n
+          - ras
+          - wait
+          - --for=condition=Ready
+          - pod/postgres-0
+          - --timeout=10m
+      changed_when: false
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Run an in-cluster HTTP health check against all ten APIs
+      ansible.builtin.shell: |
+        set -euo pipefail
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras delete pod ras-api-health --ignore-not-found=true
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras run ras-api-health \
+          --image=curlimages/curl:8.12.1 --restart=Never --command -- sh -ec '
+            set -e
+            curl -fsS http://auth-api:9001/health
+            curl -fsS http://branch-api:9002/health
+            curl -fsS http://attendance-api:9003/health
+            curl -fsS http://central-kitchen-supply:9004/health
+            curl -fsS http://menu-api:9005/health
+            curl -fsS http://sales-api:9006/health
+            curl -fsS http://cost-api:9007/health
+            curl -fsS http://transfer-api:9008/healthz
+            curl -fsS http://reports-api:9009/health
+            curl -fsS http://inventory-api:9010/healthz
+            echo "All ten API health endpoints returned success."
+          '
+        if ! kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras wait --for=jsonpath='{.status.phase}'=Succeeded pod/ras-api-health --timeout=180s; then
+          kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras logs pod/ras-api-health || true
+          exit 1
+        fi
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras logs pod/ras-api-health
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras delete pod ras-api-health --wait=true
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: argocd_bootstrap_enabled | bool
+
+- name: Install administration tools on the private bastion
+  hosts: bastion
+  become: true
+  gather_facts: false
+  vars:
+    helm_version: "3.22.1"
+    helm_linux_amd64_sha256: ""
+    argocd_cli_version: "v3.6.4"
+    argocd_cli_linux_amd64_sha256: ""
+    aws_cli_archive_url: ""
+    aws_cli_archive_sha256: ""
+  tasks:
+    - name: Verify pinned administration tool checksums
+      ansible.builtin.assert:
+        that:
+          - helm_linux_amd64_sha256 | length == 64
+          - argocd_cli_linux_amd64_sha256 | length == 64
+          - aws_cli_archive_url | length > 0
+          - aws_cli_archive_sha256 | length == 64
+        fail_msg: "Pinned Helm, Argo CD CLI, and AWS CLI checksums are required."
+
+    - name: Check whether Helm is already installed on the Bastion
+      ansible.builtin.stat:
+        path: /usr/local/bin/helm
+      register: bastion_helm
+
+    - name: Download pinned Helm archive with checksum verification
+      ansible.builtin.get_url:
+        url: "https://get.helm.sh/helm-v{{ helm_version }}-linux-amd64.tar.gz"
+        dest: /tmp/helm-linux-amd64.tar.gz
+        checksum: "sha256:{{ helm_linux_amd64_sha256 }}"
+        mode: "0600"
+      when: not bastion_helm.stat.exists
+
+    - name: Unpack Helm on the Bastion
+      ansible.builtin.unarchive:
+        src: /tmp/helm-linux-amd64.tar.gz
+        dest: /tmp
+        remote_src: true
+        creates: /tmp/linux-amd64/helm
+      when: not bastion_helm.stat.exists
+
+    - name: Install Helm on the Bastion
+      ansible.builtin.copy:
+        src: /tmp/linux-amd64/helm
+        dest: /usr/local/bin/helm
+        remote_src: true
+        mode: "0755"
+      when: not bastion_helm.stat.exists
+
+    - name: Install the pinned Argo CD CLI with SHA-256 verification
+      ansible.builtin.get_url:
+        url: "https://github.com/argoproj/argo-cd/releases/download/{{ argocd_cli_version }}/argocd-linux-amd64"
+        dest: /usr/local/bin/argocd
+        checksum: "sha256:{{ argocd_cli_linux_amd64_sha256 }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install PostgreSQL client and AWS CLI package prerequisites
+      ansible.builtin.apt:
+        name:
+          - ansible-core
+          - postgresql-client
+          - unzip
+          - python3-pip
+        state: present
+        update_cache: true
+
+    - name: Check whether AWS CLI is already installed
+      ansible.builtin.stat:
+        path: /usr/local/bin/aws
+      register: aws_cli_binary
+
+    - name: Download a pinned AWS CLI archive with SHA-256 verification
+      ansible.builtin.get_url:
+        url: "{{ aws_cli_archive_url }}"
+        dest: /tmp/awscliv2.zip
+        checksum: "sha256:{{ aws_cli_archive_sha256 }}"
+        mode: "0600"
+      when: not aws_cli_binary.stat.exists
+
+    - name: Unpack the pinned AWS CLI archive
+      ansible.builtin.unarchive:
+        src: /tmp/awscliv2.zip
+        dest: /tmp
+        remote_src: true
+        creates: /tmp/aws/install
+      when: not aws_cli_binary.stat.exists
+
+    - name: Install the verified AWS CLI
+      ansible.builtin.command:
+        argv:
+          - /tmp/aws/install
+          - --update
+      when: not aws_cli_binary.stat.exists
+
+    - name: Remove the downloaded AWS CLI archive
+      ansible.builtin.file:
+        path: /tmp/awscliv2.zip
+        state: absent
+
+)
+        fail_msg: "A SHA-256 checksum for the Kubernetes 1.36 ECR credential provider is required."
+
+    - name: Install the official Kubernetes AWS ECR credential provider binary
+      ansible.builtin.get_url:
+        url: "{{ ecr_credential_provider_url }}"
+        dest: /usr/local/bin/ecr-credential-provider
+        owner: root
+        group: root
+        mode: "0755"
+        checksum: "sha256:{{ ecr_credential_provider_sha256 }}"
+      register: ecr_provider_download
+
+    - name: Configure kubelet ECR registry matching and token cache
+      ansible.builtin.copy:
+        dest: /etc/kubernetes/credential-provider-config.yaml
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          apiVersion: kubelet.config.k8s.io/v1
+          kind: CredentialProviderConfig
+          providers:
+            - name: ecr-credential-provider
+              matchImages:
+                - "*.dkr.ecr.*.amazonaws.com"
+              defaultCacheDuration: "10h"
+              apiVersion: credentialprovider.kubelet.k8s.io/v1
+
+    - name: Configure kubelet to execute the ECR credential provider
+      ansible.builtin.lineinfile:
+        path: /etc/default/kubelet
+        regexp: '^KUBELET_EXTRA_ARGS='
+        line: 'KUBELET_EXTRA_ARGS=--image-credential-provider-bin-dir=/usr/local/bin --image-credential-provider-config=/etc/kubernetes/credential-provider-config.yaml'
+        create: true
+        owner: root
+        group: root
+        mode: "0644"
+      register: kubelet_credential_args
+
+    - name: Restart kubelet to load ECR credential provider configuration
+      ansible.builtin.systemd:
+        name: kubelet
+        state: restarted
+        daemon_reload: true
+      when: ecr_provider_download.changed or kubelet_credential_args.changed
+
+    - name: Verify kubelet remains active
+      ansible.builtin.systemd:
+        name: kubelet
+        state: started
+      changed_when: false
+
+- name: Install local-path dynamic storage before application PVCs
+  hosts: control_plane
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install the pinned Rancher local-path provisioner
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - apply
+          - -f
+          - https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.34/deploy/local-path-storage.yaml
+      register: local_path_apply
+      changed_when: "'created' in local_path_apply.stdout or 'configured' in local_path_apply.stdout"
+
+    - name: Wait for local-path provisioner readiness
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - -n
+          - local-path-storage
+          - rollout
+          - status
+          - deployment/local-path-provisioner
+          - --timeout=5m
+      changed_when: false
+
+    - name: Retain local-path volumes until the owning node is removed
       ansible.builtin.command:
         argv:
           - kubectl
           - --kubeconfig
           - /etc/kubernetes/admin.conf
           - patch
-          - serviceaccount
-          - default
-          - -n
-          - ras
+          - storageclass
+          - local-path
           - --type
           - merge
           - -p
-          - '{"imagePullSecrets":[{"name":"ras-ecr-pull"}]}'
+          - '{"reclaimPolicy":"Retain","volumeBindingMode":"WaitForFirstConsumer"}'
       changed_when: true
+
+- name: Install private Argo CD after the cluster network and worker nodes are ready
+  hosts: control_plane
+  become: true
+  gather_facts: false
+  vars:
+    argocd_bootstrap_enabled: true
+    git_repository_url: "https://github.com/NorthstarEngineering/RAS-Backend.git"
+    git_repository_revision: "main"
+    argocd_repository_secret_name: "ras-gitops-repository"
+    argocd_repository_secret_required: false
+    image_registry: ""
+    image_repository_prefix: "ras-kubeadm-draft"
+    image_tag: ""
+    helm_version: "3.22.1"
+    helm_linux_amd64_sha256: ""
+  tasks:
+    - name: Require a verified pinned Helm release
+      ansible.builtin.assert:
+        that:
+          - helm_linux_amd64_sha256 | length == 64
+        fail_msg: "A verified SHA-256 checksum for the pinned Helm release is required."
+
+    - name: Create protected configuration directory
+      ansible.builtin.file:
+        path: /etc/ras
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Copy private Argo CD values without secrets to control plane
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../deploy/helm/cloud/argocd/values.yaml"
+        dest: /etc/ras/argocd-values.yaml
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Add the official Argo Helm repository
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/helm
+          - repo
+          - add
+          - argo
+          - https://argoproj.github.io/argo-helm
+          - --force-update
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      changed_when: false
+
+    - name: Update the Argo Helm repository index
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/helm
+          - repo
+          - update
+          - argo
+      changed_when: false
+
+    - name: Install Argo CD with private ClusterIP services
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/helm
+          - upgrade
+          - --install
+          - argocd
+          - argo/argo-cd
+          - --version
+          - "10.20.4"
+          - --namespace
+          - argocd
+          - --create-namespace
+          - --values
+          - /etc/ras/argocd-values.yaml
+          - --wait
+          - --timeout
+          - 10m
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: argocd_install
+      changed_when: "'has been upgraded' in argocd_install.stdout or 'has been installed' in argocd_install.stdout"
+
+    - name: Require a valid HTTPS repository and revision for Argo CD
+      ansible.builtin.assert:
+        that:
+          - git_repository_url is match('^https://')
+          - "'REPLACE_WITH' not in git_repository_url"
+          - git_repository_url | length > 16
+          - git_repository_revision | length > 0
+        fail_msg: "Argo CD requires a valid HTTPS repository URL and a non-empty revision."
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Read an optional private-repository Secret in memory for shape validation
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - -n
+          - argocd
+          - get
+          - secret
+          - "{{ argocd_repository_secret_name }}"
+          - -o
+          - json
+      register: argocd_repository_secret_json
+      changed_when: false
+      no_log: true
+      when: argocd_bootstrap_enabled | bool and argocd_repository_secret_required | bool
+
+    - name: Validate optional private repository Secret fields without outputting credentials
+      ansible.builtin.command:
+        argv:
+          - jq
+          - -e
+          - '(.data.type == "Z2l0") and (.data.url != "") and (.data.username != "") and (.data.password != "")'
+      args:
+        stdin: "{{ argocd_repository_secret_json.stdout }}"
+      register: argocd_repository_secret_shape
+      changed_when: false
+      no_log: true
+      when: argocd_bootstrap_enabled | bool and argocd_repository_secret_required | bool
+
+    - name: Require a usable Secret only for private Git repositories
+      ansible.builtin.assert:
+        that:
+          - argocd_repository_secret_shape.rc == 0
+        fail_msg: >-
+          External Argo repository Secret must contain type=git, url, username,
+          and password. Its credential values are not printed or copied here.
+      no_log: true
+      when: argocd_bootstrap_enabled | bool and argocd_repository_secret_required | bool
+
+    - name: Read only the URL field from an optional private repository Secret
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - -n
+          - argocd
+          - get
+          - secret
+          - "{{ argocd_repository_secret_name }}"
+          - -o
+          - jsonpath={.data.url}
+      register: argocd_repository_secret_url_b64
+      changed_when: false
+      no_log: true
+      when: argocd_bootstrap_enabled | bool and argocd_repository_secret_required | bool
+
+    - name: Require an optional private repository Secret URL to match the source URL
+      ansible.builtin.assert:
+        that:
+          - argocd_repository_secret_url_b64.stdout | b64decode == git_repository_url
+        fail_msg: >-
+          The external repository Secret is missing or its URL does not exactly
+          match git_repository_url; no Argo root Application will be applied.
+      no_log: true
+      when: argocd_bootstrap_enabled | bool and argocd_repository_secret_required | bool
+
+    - name: Load application secret JSON from the protected workflow environment
+      ansible.builtin.set_fact:
+        ras_app_secret_data: "{{ lookup('env', 'RAS_APP_SECRET_JSON') | from_json }}"
+      no_log: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Validate the required application and CEO seed secret keys
+      ansible.builtin.assert:
+        that:
+          - ras_app_secret_data is mapping
+          - ras_app_secret_data.JWT_SECRET | default('') | length >= 32
+          - ras_app_secret_data.MIGRATION_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.AUTH_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.BRANCH_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.ATTENDANCE_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.MENU_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.INVENTORY_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.CENTRAL_KITCHEN_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.COST_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.SALES_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.TRANSFER_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.REPORTS_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.SEED_CEO_NAME | default('') | length > 0
+          - ras_app_secret_data.SEED_CEO_EMAIL | default('') == 'omar@gmail.com'
+          - ras_app_secret_data.SEED_CEO_PASSWORD | default('') | length >= 10
+        fail_msg: "The protected application secret must include JWT, all ten database passwords, and the requested CEO seed credentials."
+      no_log: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Create the namespace for application services
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - create
+          - namespace
+          - ras
+          - --dry-run=client
+          - -o
+          - yaml
+      register: ras_namespace_manifest
+      changed_when: false
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Apply application namespace
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - apply
+          - -f
+          - "-"
+      args:
+        stdin: "{{ ras_namespace_manifest.stdout }}"
+      changed_when: false
       when: argocd_bootstrap_enabled | bool
 
     - name: Write protected Kubernetes Secret manifest
