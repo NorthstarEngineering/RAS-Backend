@@ -14,7 +14,7 @@ spec:
     helm:
       releaseName: loki
       values: |
-        deploymentMode: Monolithic
+        deploymentMode: SingleBinary
         loki:
           auth_enabled: false
           commonConfig:
