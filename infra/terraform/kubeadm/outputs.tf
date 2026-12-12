@@ -1,6 +1,6 @@
 output "application_load_balancer_dns" {
   value       = var.enable_application_alb ? aws_lb.application[0].dns_name : "DISABLED — use the documented SSM tunnel for private access"
-  description = "Public HTTPS endpoint only when a real ACM certificate and allowlist are configured."
+  description = "Public ALB origin DNS; ingress is restricted to CloudFront origin-facing addresses."
 }
 output "control_plane_instance_id" {
   value       = var.enable_cluster_compute ? aws_instance.control_plane[0].id : "DISABLED"
@@ -52,4 +52,9 @@ output "github_publish_role_arn" {
 output "ansible_ssm_bucket_name" {
   value       = aws_s3_bucket.ansible_ssm.bucket
   description = "Dedicated non-versioned, encrypted S3 bucket used for temporary Ansible-over-SSM module transfers."
+}
+
+output "application_distribution_id" {
+  value       = var.enable_application_alb ? aws_cloudfront_distribution.application[0].id : "DISABLED"
+  description = "CloudFront distribution ID used by deployment and termination verification."
 }
