@@ -18,7 +18,7 @@ The manual deployment workflow provisions EC2 with Terraform, waits for all node
 ## Security and credentials
 
 - The private `depi-task.pem` is never transferred to GitHub Actions or committed.
-- The initial CEO password comes from GitHub environment secret `RAS_CEO_INITIAL_PASSWORD`; it is merged into the Kubernetes Secret at runtime only.
+- Grafana's administrator password comes from `GRAFANA_ADMIN_PASSWORD` in the GitHub environment secret bundle and is stored in its own `grafana-admin` Secret, not injected into API pods. The initial CEO password comes from GitHub environment secret `RAS_CEO_INITIAL_PASSWORD`; it is merged into the Kubernetes Secret at runtime only.
 - `TF_VAR_APP_SECRET_JSON` provides the JWT secret and database passwords.
 - PostgreSQL server TLS uses a private CA and a certificate SAN for `postgres.ras.svc.cluster.local`.
 - Argo CD, Kubernetes API, Grafana, and PostgreSQL remain private. Use SSM port forwarding for administration.
