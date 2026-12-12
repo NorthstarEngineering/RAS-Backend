@@ -592,41 +592,47 @@
       no_log: true
       when: argocd_bootstrap_enabled | bool
 
-    - name: Generate a self-signed PostgreSQL TLS certificate with the service DNS SAN
-      ansible.builtin.command:
-        argv:
-          - openssl
-          - req
-          - -x509
-          - -nodes
-          - -newkey
-          - rsa:2048
-          - -keyout
-          - /etc/ras/postgres-tls.key
-          - -out
-          - /etc/ras/postgres-tls.crt
-          - -days
-          - "365"
-          - -subj
-          - /CN=postgres.ras.svc.cluster.local
-          - -addext
-          - subjectAltName=DNS:postgres.ras.svc.cluster.local
+    - name: Generate a private PostgreSQL CA and SAN-bound server certificate
+      ansible.builtin.shell: |
+        set -euo pipefail
+        umask 077
+        openssl req -x509 -newkey rsa:4096 -nodes \
+          -keyout /etc/ras/postgres-ca.key -out /etc/ras/postgres-ca.crt \
+          -days 365 -subj /CN=RAS-PostgreSQL-CA \
+          -addext "basicConstraints=critical,CA:TRUE" \
+          -addext "keyUsage=critical,keyCertSign,cRLSign"
+        openssl req -new -newkey rsa:2048 -nodes \
+          -keyout /etc/ras/postgres-server.key -out /etc/ras/postgres-server.csr \
+          -subj /CN=postgres.ras.svc.cluster.local
+        cat > /etc/ras/postgres-server.ext <<'EOF'
+        basicConstraints=critical,CA:FALSE
+        keyUsage=critical,digitalSignature,keyEncipherment
+        extendedKeyUsage=serverAuth
+        subjectAltName=DNS:postgres.ras.svc.cluster.local
+        EOF
+        openssl x509 -req -in /etc/ras/postgres-server.csr \
+          -CA /etc/ras/postgres-ca.crt -CAkey /etc/ras/postgres-ca.key -CAcreateserial \
+          -out /etc/ras/postgres-server.crt -days 365 -sha256 -extfile /etc/ras/postgres-server.ext
+        rm -f /etc/ras/postgres-ca.key /etc/ras/postgres-server.csr /etc/ras/postgres-server.ext /etc/ras/postgres-ca.srl
       args:
-        creates: /etc/ras/postgres-tls.crt
+        executable: /bin/bash
+        creates: /etc/ras/postgres-server.crt
+      no_log: true
       when: argocd_bootstrap_enabled | bool
 
-    - name: Protect PostgreSQL TLS private key
+    - name: Protect PostgreSQL server private key
       ansible.builtin.file:
-        path: /etc/ras/postgres-tls.key
+        path: /etc/ras/postgres-server.key
         owner: root
         group: root
         mode: "0600"
+      no_log: true
       when: argocd_bootstrap_enabled | bool
 
     - name: Create or update PostgreSQL server TLS Secret
       ansible.builtin.shell: |
         kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras create secret tls ras-postgres-server-tls \
-          --cert=/etc/ras/postgres-tls.crt --key=/etc/ras/postgres-tls.key \
+          --cert=/etc/ras/postgres-server.crt --key=/etc/ras/postgres-server.key \
           --dry-run=client -o yaml | kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f -
       args:
         executable: /bin/bash
@@ -637,7 +643,7 @@
     - name: Create or update PostgreSQL client CA Secret
       ansible.builtin.shell: |
         kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras create secret generic ras-postgres-client-ca \
-          --from-file=ca.crt=/etc/ras/postgres-tls.crt \
+          --from-file=ca.crt=/etc/ras/postgres-ca.crt \
           --dry-run=client -o yaml | kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f -
       args:
         executable: /bin/bash
