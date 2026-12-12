@@ -18,7 +18,7 @@ The missing implementation has now been added to the PR source. **Do not merge u
 | SSH terminal access | Implemented/documented | SSM tunnel + local PEM instructions; requires operator IAM SSM permissions and a real SSH handshake. |
 | EC2 VPC, NAT, Bastion, control plane, workers | Implemented | Terraform plan/apply and SSM Online checks are in the workflow; AWS provisioning is runtime-only. |
 | kubeadm Kubernetes 1.36 | Implemented | Ansible bootstrap and worker join are automated; runtime cluster validation remains. |
-| Cilium 1.20 | Implemented | Version and compatibility assertion are passed to Ansible; runtime CNI health remains. |
+| Cilium 1.20.5 | Implemented | Version and compatibility assertion are passed to Ansible; runtime CNI health remains. |
 | Helm 3.22.1 | Implemented | Workflow computes archive checksum and Ansible verifies installation. |
 | Argo CD | Implemented | Private install, root Application bootstrap, child Application sync/health wait included. Runtime reconciliation remains. |
 | Dedicated SSM transfer bucket | Implemented | Encrypted, public-access-blocked, non-versioned bucket is separate from Terraform state and removed by teardown. |
@@ -29,6 +29,7 @@ The missing implementation has now been added to the PR source. **Do not merge u
 | All ten backend APIs | Implemented | ECR build/publish, Argo Application, and in-cluster health checks included. Runtime checks remain. |
 | Prometheus | Implemented | Argo chart, local-path PVC, and monitoring config included. Runtime target checks remain. |
 | Grafana | Implemented | Argo chart, local-path PVC, and Loki datasource included. Runtime login/query remains. |
+| Blackbox exporter | Implemented | Argo chart and Prometheus Probe resources included; runtime target checks remain. |
 | Loki | Implemented | Single-binary chart and local-path PVC included. Runtime startup remains. |
 | Log collection | Implemented | Grafana Alloy discovers Kubernetes pods and forwards logs to Loki. Runtime ingestion/query remains. |
 | Flutter frontend | Implemented | Web build, Nginx image, Argo chart, and Android APK artifact included. Requires frontend repo read token/ref. |
