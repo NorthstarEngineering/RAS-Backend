@@ -48,3 +48,8 @@ output "github_publish_role_arn" {
   value       = var.enable_ecr ? aws_iam_role.github_publish[0].arn : "DISABLED"
   description = "GitHub OIDC role for immutable ECR image publishing from the main branch deployment workflow."
 }
+
+output "ansible_ssm_bucket_name" {
+  value       = aws_s3_bucket.ansible_ssm.bucket
+  description = "Dedicated non-versioned, encrypted S3 bucket used for temporary Ansible-over-SSM module transfers."
+}
