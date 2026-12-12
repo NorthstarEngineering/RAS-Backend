@@ -14,7 +14,8 @@ enable_ecr                     = true
 enable_ebs_csi_irsa            = false
 enable_bastion_operator_policy = false
 
-ami_id = "ami-REPLACE_WITH_UBUNTU_24_04_AMI_IN_EU_WEST_3"
+# Optional: leave empty to resolve the official Ubuntu 24.04 AMI from AWS SSM.
+ami_id = ""
 
 instance_types = {
   bastion       = "t3.small"
