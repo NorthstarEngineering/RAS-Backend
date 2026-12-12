@@ -584,8 +584,9 @@ resource "aws_ecr_lifecycle_policy" "service" {
 }
 
 resource "aws_iam_role" "github_publish" {
-  count = var.enable_ecr ? 1 : 0
-  name  = "${var.name_prefix}-github-publish"
+  count                = var.enable_ecr ? 1 : 0
+  name                 = "${var.name_prefix}-github-publish"
+  max_session_duration = 14400
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
