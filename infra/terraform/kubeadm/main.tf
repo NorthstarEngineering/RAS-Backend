@@ -486,6 +486,11 @@ resource "aws_cloudfront_cache_policy" "application_no_cache" {
     headers_config { header_behavior = "none" }
     query_strings_config { query_string_behavior = "none" }
   }
+  tags = {
+    Project           = "RAS-Kubeadm-Temporary"
+    DeploymentSession = var.deployment_session_id
+    Owner             = var.deployment_owner
+  }
 }
 
 resource "aws_cloudfront_origin_request_policy" "application_all_viewer_except_host" {
@@ -497,6 +502,11 @@ resource "aws_cloudfront_origin_request_policy" "application_all_viewer_except_h
   }
   cookies_config { cookie_behavior = "all" }
   query_strings_config { query_string_behavior = "all" }
+  tags = {
+    Project           = "RAS-Kubeadm-Temporary"
+    DeploymentSession = var.deployment_session_id
+    Owner             = var.deployment_owner
+  }
 }
 
 resource "aws_cloudfront_distribution" "application" {
