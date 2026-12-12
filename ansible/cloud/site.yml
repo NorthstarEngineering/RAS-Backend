@@ -792,8 +792,10 @@
             curl -fsS http://inventory-api:9010/healthz
             echo "All ten API health endpoints returned success."
           '
-        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras wait --for=condition=Ready pod/ras-api-health --timeout=180s
-        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras wait --for=jsonpath='{.status.phase}'=Succeeded pod/ras-api-health --timeout=180s
+        if ! kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras wait --for=jsonpath='{.status.phase}'=Succeeded pod/ras-api-health --timeout=180s; then
+          kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras logs pod/ras-api-health || true
+          exit 1
+        fi
         kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras logs pod/ras-api-health
         kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras delete pod ras-api-health --wait=true
       args:
