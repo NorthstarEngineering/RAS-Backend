@@ -60,7 +60,9 @@ services:
       - name: PORT
         value: "9001"
       - name: APP_ENV
-        value: development
+        value: production
+      - name: SEED_CEO_ENABLED
+        value: "true"
       - name: DB_HOST
         value: postgres.ras.svc.cluster.local
       - name: DB_PORT
