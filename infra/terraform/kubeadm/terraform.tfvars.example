@@ -9,7 +9,7 @@ aws_region            = "eu-west-3"
 # Private cluster. No domain or ACM certificate has been supplied, so public ALB is off.
 enable_cluster_compute         = true
 enable_nat_gateway             = true
-enable_application_alb         = false
+enable_application_alb         = true
 enable_ecr                     = true
 enable_ebs_csi_irsa            = false
 enable_bastion_operator_policy = false
@@ -25,8 +25,8 @@ instance_types = {
 
 worker_count               = 2
 root_volume_gib            = 30
-application_cidr_allowlist = []
-tls_certificate_arn        = ""
+application_cidr_allowlist = [] # CloudFront origin-facing prefix list controls ALB ingress
+# No custom ACM certificate is needed; CloudFront provides the public HTTPS endpoint.
 
 github_oidc_provider_arn = "arn:aws:iam::109573999710:oidc-provider/token.actions.githubusercontent.com"
 github_repository        = "NorthstarEngineering/RAS-Backend"
