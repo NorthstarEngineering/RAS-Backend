@@ -814,7 +814,7 @@ jobs:
           } > ansible/cloud/inventory.generated.ini
           curl -fsSLo "$RUNNER_TEMP/helm-linux-amd64.tar.gz" https://get.helm.sh/helm-v3.22.1-linux-amd64.tar.gz
           helm_sha="$(sha256sum "$RUNNER_TEMP/helm-linux-amd64.tar.gz" | awk '{print $1}')"
-          curl -fsSLo "$RUNNER_TEMP/argocd-linux-amd64" https://github.com/argoproj/argo-cd/releases/download/v3.6.4/argocd-linux-amd64
+          curl -fsSLo "$RUNNER_TEMP/argocd-linux-amd64" https://github.com/argoproj/argo-cd/releases/download/v3.6.6/argocd-linux-amd64
           argocd_sha="$(sha256sum "$RUNNER_TEMP/argocd-linux-amd64" | awk '{print $1}')"
           curl -fsSLo "$RUNNER_TEMP/awscliv2.zip" https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
           aws_cli_sha="$(sha256sum "$RUNNER_TEMP/awscliv2.zip" | awk '{print $1}')"
@@ -835,7 +835,7 @@ jobs:
               helm_linux_amd64_sha256:$helm_sha,
               cilium_chart_version:"1.20.5",
               cilium_compatibility_verified:true,
-              argocd_cli_version:"v3.6.4",
+              argocd_cli_version:"v3.6.6",
               argocd_cli_linux_amd64_sha256:$argocd_sha,
               aws_cli_archive_url:"https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip",
               aws_cli_archive_sha256:$aws_cli_sha,
