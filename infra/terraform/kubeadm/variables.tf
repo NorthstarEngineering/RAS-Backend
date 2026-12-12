@@ -98,8 +98,9 @@ variable "availability_zones" {
   default     = ["eu-west-3a", "eu-west-3b"]
 }
 variable "ami_id" {
-  description = "Ubuntu 24.04 amd64 AMI ID resolved for eu-west-3."
+  description = "Optional pinned Ubuntu 24.04 amd64 AMI ID. Empty resolves Canonical official regional SSM parameter."
   type        = string
+  default     = ""
 }
 variable "key_pair_name" {
   description = "Existing EC2 key-pair name. Matching private PEM remains on the laptop and is used through an SSM tunnel."
