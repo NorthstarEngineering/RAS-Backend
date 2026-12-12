@@ -38,12 +38,15 @@ ingress:
         - path: /api/v1/sales
           service: sales-api
           port: 9006
-        - path: /api/v1/central-kitchen
+        - path: /api/v1/supply
           service: central-kitchen-supply
           port: 9004
-        - path: /api/v1/stock
+        - path: /api/v1/inventory
           service: inventory-api
           port: 9010
+        - path: /api/v1/users
+          service: auth-api
+          port: 9001
         - path: /api/v1/transfers
           service: transfer-api
           port: 9008
