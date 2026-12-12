@@ -7,8 +7,8 @@ variable "deployment_session_id" {
   description = "Unique deployment ID used for resource ownership and scoped cleanup."
   type        = string
   validation {
-    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$", var.deployment_session_id))
-    error_message = "deployment_session_id must be 8-128 safe characters."
+    condition     = can(regex("^ras-kubeadm-[A-Za-z0-9._-]{1,116}$", var.deployment_session_id))
+    error_message = "deployment_session_id must start with ras-kubeadm- and contain only safe characters."
   }
 }
 variable "deployment_owner" {
