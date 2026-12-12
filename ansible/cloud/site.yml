@@ -11,8 +11,8 @@
           - groups.get('workers', []) | length >= 1
         fail_msg: "Inventory must contain exactly one Bastion, one control plane, and at least one worker."
 
-- name: Prepare bastion and kubeadm nodes
-  hosts: bastion:kube_cluster
+- name: Prepare kubeadm control-plane and worker nodes
+  hosts: kube_cluster
   become: true
   gather_facts: true
   vars:
