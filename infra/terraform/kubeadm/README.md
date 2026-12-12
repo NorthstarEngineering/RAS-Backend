@@ -1,49 +1,41 @@
-# RAS kubeadm infrastructure
+# RAS kubeadm cloud infrastructure
 
-This Terraform root defines an isolated self-managed Kubernetes environment in `eu-west-3`. It is separate from the legacy `infra/terraform/dev` stack and uses a dedicated S3 backend key supplied by the deployment workflow.
+This Terraform root creates the isolated self-managed Kubernetes environment used by the manual full-build workflow. It uses a dedicated remote state key, separate from the legacy development Terraform state.
 
-## Included infrastructure
+## Infrastructure
 
-- VPC with two public and two private subnets.
-- Internet Gateway and optional NAT Gateway for private node egress.
+- VPC with two public and two private subnets, Internet Gateway, and NAT Gateway.
 - Private SSM-managed Bastion, one kubeadm control plane, and two workers by default.
-- Encrypted gp3 EC2 root volumes and IMDSv2.
-- ECR repositories for the ten Go APIs and the Goose migration image.
-- Existing EC2 key-pair name `depi-task` attached to nodes; the PEM is never stored in Git.
-- Ubuntu 24.04 AMI resolved from Canonical's regional AWS SSM parameter unless `ami_id` is explicitly set.
+- Encrypted gp3 root volumes (80 GiB by default) for the nodes.
+- Private ECR repositories for ten Go APIs, Goose migrations, and Flutter web.
+- Existing EC2 key-pair name `depi-task`; the PEM remains on the operator laptop.
+- Ubuntu 24.04 AMI auto-resolved from Canonical's regional SSM parameter unless an explicit AMI override is supplied.
+- Dedicated encrypted, public-access-blocked, non-versioned S3 bucket for temporary Ansible-over-SSM module transfer.
+- CloudFront HTTPS default-domain endpoint with an ALB HTTP origin restricted to CloudFront origin-facing IP ranges.
 
-## Cluster and application status
+## State isolation
 
-The Ansible playbook contains kubeadm, Cilium, Helm, and Argo CD tasks. It has not yet been run against cloud instances. The Kubernetes default is pinned to 1.36 to align with the stable Cilium 1.20 compatibility range. The playbook still needs a tested private-node connection path and pinned checksum/compatibility values passed by an executable deployment workflow.
+The workflow initializes this root with:
 
-The Helm/Argo source describes PostgreSQL, migration jobs, ten APIs, Traefik, Prometheus, and Grafana. The following are not complete or runtime-verified:
-
-- EBS CSI controller identity/driver and the `gp3-encrypted-retain` StorageClass required by PostgreSQL and monitoring PVCs.
-- Alertmanager webhook secret/delivery.
-- Loki deployment and persistence.
-- Flutter frontend image/chart, ingress, and browser endpoint.
-- Cloud secret creation, migrations, CEO seed login, and ten live API health checks.
-- Full kubeadm deploy and matching destroy workflows.
-
-See [KUBEADM_COMPLETION_MATRIX.md](../../docs/deployment/KUBEADM_COMPLETION_MATRIX.md) for the authoritative requirement-by-requirement status.
-
-## Terraform usage
-
-The workflow must initialize this root with a unique isolated S3 key, for example:
-
-```bash
-terraform init -reconfigure \
-  -backend-config="bucket=ras-backend-tfstate-109573999710-eu-west-3" \
-  -backend-config="key=ras-kubeadm/terraform.tfstate" \
-  -backend-config="region=eu-west-3" \
-  -backend-config="encrypt=true" \
-  -backend-config="use_lockfile=true"
+```text
+bucket = ras-backend-tfstate-109573999710-eu-west-3
+key    = ras-kubeadm/terraform.tfstate
+region = eu-west-3
 ```
 
-Do not reuse `ras-backend/dev/terraform.tfstate`. Do not delete the shared state bucket or shared GitHub OIDC provider during teardown.
+The shared state bucket is not part of this Terraform root and is never deleted by the kubeadm termination workflow. The dedicated SSM transfer bucket is a separate resource in this root and is removed during teardown.
 
-The default key-pair name is `depi-task`. On Windows, keep the private key at `C:\\Users\\myfin\\.ssh\\depi-task.pem`. The SSM tunnel and SSH commands are documented in [KUBEADM_TERMINAL_ACCESS.md](../../docs/deployment/KUBEADM_TERMINAL_ACCESS.md).
+## Kubernetes and application components
+
+The paired workflows configure kubeadm 1.36, Cilium 1.20, Helm 3.22.1, Argo CD, the Kubernetes ECR credential provider, and the Rancher local-path provisioner. Argo CD deploys PostgreSQL, migrations, all ten APIs, Traefik, Prometheus, Grafana, Loki, Grafana Alloy, and the Flutter frontend.
+
+PostgreSQL and monitoring PVCs use local-path on encrypted node root EBS volumes. This is not HA storage and is not an independent backup. The destroy workflow requires explicit database data-loss confirmation.
+
+See:
+- [KUBEADM_FULL_BUILD_WORKFLOW.md](../../../docs/deployment/KUBEADM_FULL_BUILD_WORKFLOW.md) for GitHub environment setup, manual deployment, and teardown.
+- [KUBEADM_COMPLETION_MATRIX.md](../../../docs/deployment/KUBEADM_COMPLETION_MATRIX.md) for requirement status.
+- [KUBEADM_TERMINAL_ACCESS.md](../../../docs/deployment/KUBEADM_TERMINAL_ACCESS.md) for the local PEM + SSM terminal tunnel.
 
 ## Verification boundary
 
-Terraform source configuration is not proof of deployed infrastructure. No AWS apply/destroy, kubeadm bootstrap, Argo sync, cloud migration, or live application health check has been performed by this PR. Do not run the stack until the deploy/destroy workflows, IAM permissions, storage, application secrets, and runtime health checks are completed and reviewed.
+The source includes the deployment and teardown workflows. Static CI must pass before merge. No AWS apply, cluster bootstrap, Argo synchronization, public health/login check, or teardown is claimed until the operator runs the corresponding manual workflow successfully.
