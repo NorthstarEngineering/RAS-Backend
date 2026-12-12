@@ -535,3 +535,121 @@ resource "aws_s3_bucket_versioning" "terraform_state" {
   versioning_configuration { status = "Enabled" }
 }
 
+
+# Dedicated permission set for the isolated kubeadm stack. The state key is
+# separate from the legacy development Terraform state and is never deleted.
+resource "aws_iam_role_policy" "github_terraform_kubeadm" {
+  name = "ras-kubeadm-isolated-lifecycle"
+  role = aws_iam_role.github_terraform.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadOnlyRegionalDiscovery"
+        Effect   = "Allow"
+        Action   = ["sts:GetCallerIdentity", "ec2:Describe*", "elasticloadbalancing:Describe*", "ssm:GetParameter", "ssm:DescribeParameters", "iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:GetInstanceProfile", "iam:ListInstanceProfilesForRole", "iam:ListOpenIDConnectProviders", "iam:GetOpenIDConnectProvider", "ecr:DescribeRepositories", "ecr:ListTagsForResource"]
+        Resource = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = var.aws_region } }
+      },
+      {
+        Sid      = "KubeadmStateBucketMetadata"
+        Effect   = "Allow"
+        Action   = ["s3:GetBucketLocation", "s3:ListBucket"]
+        Resource = local.state_bucket_arn
+        Condition = { StringLike = { "s3:prefix" = ["ras-kubeadm/*"] } }
+      },
+      {
+        Sid      = "KubeadmDedicatedStateAndLock"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = ["${local.state_bucket_arn}/ras-kubeadm/terraform.tfstate", "${local.state_bucket_arn}/ras-kubeadm/terraform.tfstate.tflock"]
+      },
+      {
+        Sid      = "ReleaseKubeadmStateLock"
+        Effect   = "Allow"
+        Action   = "s3:DeleteObject"
+        Resource = "${local.state_bucket_arn}/ras-kubeadm/terraform.tfstate.tflock"
+      },
+      {
+        Sid    = "CreateAndConfigureKubeadmRegionalResources"
+        Effect = "Allow"
+        Action = [
+          "ec2:CreateVpc", "ec2:CreateInternetGateway", "ec2:CreateSubnet", "ec2:CreateRouteTable",
+          "ec2:CreateRoute", "ec2:CreateSecurityGroup", "ec2:AuthorizeSecurityGroupIngress",
+          "ec2:AuthorizeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress", "ec2:RevokeSecurityGroupEgress",
+          "ec2:CreateTags", "ec2:DeleteTags", "ec2:ModifyVpcAttribute", "ec2:ModifySubnetAttribute",
+          "ec2:AttachInternetGateway", "ec2:DetachInternetGateway", "ec2:AssociateRouteTable",
+          "ec2:DisassociateRouteTable", "ec2:AllocateAddress", "ec2:ReleaseAddress",
+          "ec2:CreateNatGateway", "ec2:DeleteNatGateway", "ec2:RunInstances", "ec2:TerminateInstances",
+          "ec2:ModifyInstanceAttribute", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteRouteTable",
+          "ec2:DeleteInternetGateway", "ec2:DeleteVpc", "ec2:DeleteRoute", "ec2:CreateNetworkInterface",
+          "ec2:DeleteNetworkInterface", "ec2:CreateVolume", "ec2:AttachVolume", "ec2:DetachVolume", "ec2:DeleteVolume"
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = { "aws:RequestedRegion" = var.aws_region }
+        }
+      },
+      {
+        Sid      = "ManageKubeadmIamRolesAndProfiles"
+        Effect   = "Allow"
+        Action   = [
+          "iam:CreateRole", "iam:TagRole", "iam:UntagRole", "iam:UpdateAssumeRolePolicy",
+          "iam:PutRolePolicy", "iam:GetRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy",
+          "iam:DetachRolePolicy", "iam:DeleteRole", "iam:CreateInstanceProfile",
+          "iam:TagInstanceProfile", "iam:UntagInstanceProfile", "iam:AddRoleToInstanceProfile",
+          "iam:RemoveRoleFromInstanceProfile", "iam:DeleteInstanceProfile", "iam:GetRole",
+          "iam:GetInstanceProfile", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
+          "iam:ListInstanceProfilesForRole", "iam:PassRole"
+        ]
+        Resource = [
+          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/ras-kubeadm-*",
+          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:instance-profile/ras-kubeadm-*"
+        ]
+      },
+      {
+        Sid      = "ManageKubeadmEcrRepositories"
+        Effect   = "Allow"
+        Action   = [
+          "ecr:CreateRepository", "ecr:DeleteRepository", "ecr:PutLifecyclePolicy",
+          "ecr:DeleteLifecyclePolicy", "ecr:GetLifecyclePolicy", "ecr:TagResource",
+          "ecr:UntagResource", "ecr:DescribeRepositories", "ecr:ListTagsForResource",
+          "ecr:BatchDeleteImage"
+        ]
+        Resource = "arn:aws:ecr:${var.aws_region}:${data.aws_caller_identity.current.account_id}:repository/ras-kubeadm-*"
+      },
+      {
+        Sid      = "ManageKubeadmLoadBalancing"
+        Effect   = "Allow"
+        Action   = ["elasticloadbalancing:*"]
+        Resource = "arn:aws:elasticloadbalancing:${var.aws_region}:${data.aws_caller_identity.current.account_id}:*"
+      },
+      {
+        Sid      = "ManageKubeadmCloudFrontDistributionAndPolicies"
+        Effect   = "Allow"
+        Action   = ["cloudfront:*"]
+        Resource = "*"
+      },
+      {
+        Sid      = "UseSsmForKubeadmBootstrapAndAnsible"
+        Effect   = "Allow"
+        Action   = ["ssm:DescribeInstanceInformation", "ssm:StartSession", "ssm:SendCommand", "ssm:GetCommandInvocation", "ssm:ListCommandInvocations", "ssm:TerminateSession", "ssm:ResumeSession"]
+        Resource = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = var.aws_region } }
+      },
+      {
+        Sid      = "TransferAnsiblePayloadsThroughStateBucketPrefix"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = "${local.state_bucket_arn}/ansible-ssm/*"
+      },
+      {
+        Sid      = "AllowLoadBalancerServiceLinkedRole"
+        Effect   = "Allow"
+        Action   = "iam:CreateServiceLinkedRole"
+        Resource = "arn:aws:iam::*:role/aws-service-role/elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing"
+        Condition = { StringEquals = { "iam:AWSServiceName" = "elasticloadbalancing.amazonaws.com" } }
+      }
+    ]
+  })
+}
