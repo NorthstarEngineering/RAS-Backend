@@ -1,3 +1,7 @@
+data "aws_ec2_managed_prefix_list" "cloudfront_origin_facing" {
+  name = "com.amazonaws.global.cloudfront.origin-facing"
+}
+
 data "aws_ssm_parameter" "ubuntu_2404_ami" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
 }
@@ -9,7 +13,7 @@ locals {
   ecr_repositories = toset([
     "ras-auth-api", "ras-branch-api", "ras-attendance-api", "ras-central-kitchen-api",
     "ras-menu-api", "ras-sales-api", "ras-cost-api", "ras-transfer-api",
-    "ras-reports-api", "ras-inventory-api", "ras-db-migrations"
+    "ras-reports-api", "ras-inventory-api", "ras-db-migrations", "ras-frontend"
   ])
   private_instance_arns = "arn:aws:ec2:${var.aws_region}:*:instance/*"
 }
@@ -134,24 +138,14 @@ resource "aws_security_group" "kubernetes_nodes" {
 
 # Separate rule resources prevent dependency cycles between the three security
 # groups while keeping the source group and port boundaries explicit.
-resource "aws_vpc_security_group_ingress_rule" "application_https" {
-  for_each          = toset(var.application_cidr_allowlist)
+resource "aws_vpc_security_group_ingress_rule" "cloudfront_to_alb" {
+  count             = var.enable_application_alb ? 1 : 0
   security_group_id = aws_security_group.application_alb.id
-  cidr_ipv4         = each.value
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  description       = "Allowlisted HTTPS application access"
-}
-
-resource "aws_vpc_security_group_ingress_rule" "application_http_redirect" {
-  for_each          = toset(var.application_cidr_allowlist)
-  security_group_id = aws_security_group.application_alb.id
-  cidr_ipv4         = each.value
+  prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront_origin_facing.id
   ip_protocol       = "tcp"
   from_port         = 80
   to_port           = 80
-  description       = "Allowlisted HTTP redirect to HTTPS"
+  description       = "CloudFront origin-facing edge network to the application ALB"
 }
 
 resource "aws_vpc_security_group_egress_rule" "alb_to_ingress" {
@@ -437,31 +431,81 @@ resource "aws_lb_target_group_attachment" "workers" {
   port             = 30080
 }
 
-resource "aws_lb_listener" "https" {
-  count             = var.enable_application_alb ? 1 : 0
-  load_balancer_arn = aws_lb.application[0].arn
-  port              = 443
-  protocol          = "HTTPS"
-  certificate_arn   = var.tls_certificate_arn
-  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
-  default_action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.ingress[0].arn
-  }
-}
-
 resource "aws_lb_listener" "http_redirect" {
   count             = var.enable_application_alb ? 1 : 0
   load_balancer_arn = aws_lb.application[0].arn
   port              = 80
   protocol          = "HTTP"
   default_action {
-    type = "redirect"
-    redirect {
-      port        = "443"
-      protocol    = "HTTPS"
-      status_code = "HTTP_301"
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.ingress[0].arn
+  }
+}
+
+resource "aws_cloudfront_cache_policy" "application_no_cache" {
+  name        = "${var.name_prefix}-application-no-cache"
+  comment     = "Disable caching for the authenticated RAS SPA and API."
+  min_ttl     = 0
+  default_ttl = 0
+  max_ttl     = 0
+  parameters_in_cache_key_and_forwarded_to_origin {
+    cookies_config { cookie_behavior = "none" }
+    headers_config { header_behavior = "none" }
+    query_strings_config { query_string_behavior = "none" }
+  }
+}
+
+resource "aws_cloudfront_origin_request_policy" "application_all_viewer_except_host" {
+  name    = "${var.name_prefix}-application-origin-headers"
+  comment = "Forward authorization, cookies, query strings and application headers to Traefik."
+  headers_config {
+    header_behavior = "allExcept"
+    headers { items = ["Host"] }
+  }
+  cookies_config { cookie_behavior = "all" }
+  query_strings_config { query_string_behavior = "all" }
+}
+
+resource "aws_cloudfront_distribution" "application" {
+  count               = var.enable_application_alb ? 1 : 0
+  enabled             = true
+  is_ipv6_enabled     = true
+  comment             = "RAS application HTTPS edge distribution"
+  default_root_object = "index.html"
+  price_class         = "PriceClass_100"
+  retain_on_delete    = false
+  http_version        = "http2and3"
+  origin {
+    domain_name = aws_lb.application[0].dns_name
+    origin_id   = "ras-application-alb"
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "http-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
     }
+  }
+  default_cache_behavior {
+    target_origin_id         = "ras-application-alb"
+    viewer_protocol_policy   = "redirect-to-https"
+    allowed_methods          = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods           = ["GET", "HEAD"]
+    compress                 = true
+    cache_policy_id          = aws_cloudfront_cache_policy.application_no_cache.id
+    origin_request_policy_id = aws_cloudfront_origin_request_policy.application_all_viewer_except_host.id
+  }
+  restrictions {
+    geo_restriction { restriction_type = "none" }
+  }
+  viewer_certificate {
+    cloudfront_default_certificate = true
+    minimum_protocol_version        = "TLSv1.2_2021"
+  }
+  depends_on = [aws_lb_listener.http_redirect]
+  tags = {
+    Project           = "RAS-Kubeadm-Temporary"
+    DeploymentSession = var.deployment_session_id
+    Owner             = var.deployment_owner
   }
 }
 
