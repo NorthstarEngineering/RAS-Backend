@@ -12,7 +12,7 @@ ingress:
   enabled: true
   ingressClassName: traefik
   hosts:
-    - host: api.example.com
+    - host: ""
       paths:
         - path: /api/v1/auth
           service: auth-api
@@ -29,41 +29,31 @@ ingress:
         - path: /api/v1/overtime
           service: attendance-api
           port: 9003
-    - host: supply.example.com
-      paths:
-        - path: /
-          service: central-kitchen-supply
-          port: 9004
-    - host: menu.example.com
-      paths:
-        - path: /
+        - path: /api/v1/menu
           service: menu-api
           port: 9005
-    - host: sales.example.com
-      paths:
-        - path: /
-          service: sales-api
-          port: 9006
-    - host: cost.example.com
-      paths:
-        - path: /
+        - path: /api/v1/cost
           service: cost-api
           port: 9007
-    - host: transfers.example.com
-      paths:
-        - path: /
-          service: transfer-api
-          port: 9008
-    - host: reports.example.com
-      paths:
-        - path: /
-          service: reports-api
-          port: 9009
-    - host: inventory.example.com
-      paths:
-        - path: /
+        - path: /api/v1/sales
+          service: sales-api
+          port: 9006
+        - path: /api/v1/supply
+          service: central-kitchen-supply
+          port: 9004
+        - path: /api/v1/inventory
           service: inventory-api
           port: 9010
+        - path: /api/v1/users
+          service: auth-api
+          port: 9001
+        - path: /api/v1/transfers
+          service: transfer-api
+          port: 9008
+        - path: /api/v1/reports
+          service: reports-api
+          port: 9009
+
 services:
   - name: auth-api
     imageName: ras-auth-api
@@ -74,6 +64,8 @@ services:
         value: "9001"
       - name: APP_ENV
         value: production
+      - name: SEED_CEO_ENABLED
+        value: "true"
       - name: DB_HOST
         value: postgres.ras.svc.cluster.local
       - name: DB_PORT

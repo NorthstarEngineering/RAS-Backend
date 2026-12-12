@@ -1,6 +1,8 @@
+> **Historical planning snapshot — superseded 2026-12-12.** The owner authorized use of verified AWS credits and removed the Free Tier-only restriction. The current deployment source of truth is [KUBEADM_FULL_BUILD_WORKFLOW.md](deployment/KUBEADM_FULL_BUILD_WORKFLOW.md) and [KUBEADM_COMPLETION_MATRIX.md](deployment/KUBEADM_COMPLETION_MATRIX.md). Do not use the old Free Tier/$0 gate in this historical document as a deployment requirement.
+
 # Development deployment
 
-The development stack was deployed in `eu-west-3` on 2026-10-14 for mobile integration. The API Gateway URL is `https://jo3c9na8mg.execute-api.eu-west-3.amazonaws.com/dev`; obtain the current value with `terraform output -raw api_gateway_base_url`. The endpoint is temporary and remains available until the explicit teardown command is run. Eligible usage may consume the account's Free Plan credits.
+Historical deployment note: the first development stack was deployed in `eu-west-3` on 2026-10-14 for mobile integration. Its previously recorded API Gateway URL was `https://jo3c9na8mg.execute-api.eu-west-3.amazonaws.com/dev`; do not assume this endpoint is currently available. The 2026-12-11 termination workflow reached Terraform apply but failed on missing AWS delete permissions, so the stack may be partially destroyed. Obtain current state from a fresh Terraform refresh/plan and require the successful post-destroy state check before rebuilding. Eligible usage may consume the account's Free Plan allowance.
 
 ## Request path
 

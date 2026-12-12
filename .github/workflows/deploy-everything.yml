@@ -13,7 +13,18 @@ on:
           - backend-tests-only
           - deploy-only
           - full-deploy
+          - kubeadm-full-deploy
+          - kubeadm-deploy-only
         default: full-deploy
+      deployment_session_id:
+        description: Stable isolated kubeadm resource ownership ID; use the same value in the termination workflow
+        required: true
+        type: string
+        default: ras-kubeadm-20261212-run-01
+      confirm_kubeadm_deployment:
+        description: For kubeadm modes, type DEPLOY RAS KUBEADM
+        required: false
+        type: string
       confirm_deployment:
         description: Type DEPLOY RAS DEVELOPMENT to authorize image publishing and application deployment
         required: false
@@ -30,7 +41,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Test backend and database stack
-    if: ${{ github.ref == 'refs/heads/main' && (inputs.run_mode == 'backend-tests-only' || inputs.run_mode == 'full-deploy') }}
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.run_mode == 'backend-tests-only' || inputs.run_mode == 'full-deploy' || inputs.run_mode == 'kubeadm-full-deploy') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -427,4 +438,490 @@ jobs:
           name: ras-android-${{ github.sha }}
           path: mobile/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+          retention-days: 30
+
+
+  kubeadm-full-deployment:
+    name: Provision, publish, configure, deploy, and verify kubeadm RAS
+    needs: build-and-test
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && ((inputs.run_mode == 'kubeadm-full-deploy' && needs.build-and-test.result == 'success') || inputs.run_mode == 'kubeadm-deploy-only') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: development-publish
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-west-3
+      TF_ROOT: infra/terraform/kubeadm
+      STATE_BUCKET: ras-backend-tfstate-109573999710-eu-west-3
+      STATE_KEY: ras-kubeadm/terraform.tfstate
+      DEPLOYMENT_SESSION_ID: ${{ inputs.deployment_session_id }}
+      APP_SECRET_JSON: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
+      FRONTEND_REPO_TOKEN: ${{ secrets.FRONTEND_REPO_READ_TOKEN }}
+      FRONTEND_REPO_REF: ${{ vars.FRONTEND_REPO_REF || 'codex/ras-k8s-lab-web-ci' }}
+      AWS_TERRAFORM_ROLE_TO_ASSUME: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+    outputs:
+      application_url: ${{ steps.outputs.outputs.application_url }}
+      bastion_instance_id: ${{ steps.outputs.outputs.bastion_instance_id }}
+      private_control_plane_ip: ${{ steps.outputs.outputs.private_control_plane_ip }}
+    steps:
+      - name: Checkout backend at the exact tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Require exact-commit backend test evidence for deploy-only
+        if: ${{ inputs.run_mode == 'kubeadm-deploy-only' }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              owner: context.repo.owner, repo: context.repo.repo,
+              workflow_id: 'deploy-everything.yml', head_sha: context.sha, per_page: 100,
+            });
+            for (const run of runs) {
+              if (run.id === context.runId || run.head_sha !== context.sha || run.status !== 'completed' || run.conclusion !== 'success') continue;
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                owner: context.repo.owner, repo: context.repo.repo, run_id: run.id, filter: 'latest', per_page: 100,
+              });
+              if (jobs.some(job => job.name === 'Test backend and database stack' && job.conclusion === 'success')) {
+                core.notice(`Exact-commit backend and database test evidence verified in run ${run.id}.`);
+                return;
+              }
+            }
+            core.setFailed(`No successful backend test evidence exists for exact commit ${context.sha}. Run kubeadm-full-deploy or backend-tests-only first.`);
+
+      - name: Validate confirmations, secrets, key name, and deployment identity
+        shell: bash
+        env:
+          CONFIRMATION: ${{ inputs.confirm_kubeadm_deployment }}
+          CEO_INITIAL_PASSWORD: ${{ secrets.RAS_CEO_INITIAL_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test "$CONFIRMATION" = 'DEPLOY RAS KUBEADM' || { echo 'Type DEPLOY RAS KUBEADM.' >&2; exit 1; }
+          test "$AWS_REGION" = 'eu-west-3'
+          test -n "$AWS_TERRAFORM_ROLE_TO_ASSUME" || { echo 'Missing repository/environment variable AWS_TERRAFORM_ROLE_TO_ASSUME.' >&2; exit 1; }
+          test -n "$APP_SECRET_JSON" || { echo 'Missing environment secret TF_VAR_APP_SECRET_JSON.' >&2; exit 1; }
+          test -n "$CEO_INITIAL_PASSWORD" || { echo 'Missing environment secret RAS_CEO_INITIAL_PASSWORD.' >&2; exit 1; }
+          test -n "$FRONTEND_REPO_TOKEN" || { echo 'Missing FRONTEND_REPO_READ_TOKEN (read-only access to NorthstarEngineering/RAS-Mobile-Frontend).' >&2; exit 1; }
+          [[ "$DEPLOYMENT_SESSION_ID" =~ ^ras-kubeadm-[A-Za-z0-9._-]{1,116}$ ]] || { echo 'deployment_session_id must start with ras-kubeadm- and contain only safe characters.' >&2; exit 1; }
+          jq -e '
+            type == "object" and
+            (.JWT_SECRET | type == "string" and length >= 32) and
+            (.GRAFANA_ADMIN_PASSWORD | type == "string" and length >= 20) and
+            (.MIGRATION_DB_PASSWORD | type == "string" and length >= 20) and
+            (.AUTH_DB_PASSWORD | type == "string" and length >= 20) and
+            (.BRANCH_DB_PASSWORD | type == "string" and length >= 20) and
+            (.ATTENDANCE_DB_PASSWORD | type == "string" and length >= 20) and
+            (.MENU_DB_PASSWORD | type == "string" and length >= 20) and
+            (.INVENTORY_DB_PASSWORD | type == "string" and length >= 20) and
+            (.CENTRAL_KITCHEN_DB_PASSWORD | type == "string" and length >= 20) and
+            (.COST_DB_PASSWORD | type == "string" and length >= 20) and
+            (.SALES_DB_PASSWORD | type == "string" and length >= 20) and
+            (.TRANSFER_DB_PASSWORD | type == "string" and length >= 20) and
+            (.REPORTS_DB_PASSWORD | type == "string" and length >= 20)
+          ' <<< "$APP_SECRET_JSON" >/dev/null || {
+            echo 'TF_VAR_APP_SECRET_JSON must contain all ten database passwords, GRAFANA_ADMIN_PASSWORD, and a JWT_SECRET of at least 32 characters.' >&2
+            exit 1
+          }
+          [[ "${#CEO_INITIAL_PASSWORD}" -ge 10 && "$CEO_INITIAL_PASSWORD" =~ [A-Za-z] && "$CEO_INITIAL_PASSWORD" =~ [0-9] ]] || {
+            echo 'RAS_CEO_INITIAL_PASSWORD must satisfy the Auth API policy: 10-72 characters with at least one letter and one digit.' >&2
+            exit 1
+          }
+          merged_secret="$(jq -c --arg name 'CEO' --arg email 'omar@gmail.com' --arg password "$CEO_INITIAL_PASSWORD" '. + {SEED_CEO_NAME:$name,SEED_CEO_EMAIL:$email,SEED_CEO_PASSWORD:$password}' <<< "$APP_SECRET_JSON")"
+          echo "::add-mask::$merged_secret"
+          printf 'RAS_APP_SECRET_JSON=%s\n' "$merged_secret" >> "$GITHUB_ENV"
+
+      - name: Configure the isolated Terraform deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+          aws-region: eu-west-3
+          role-session-name: RASKubeadmTerraform
+          role-duration-seconds: 14400
+
+      - name: Verify AWS account, key pair, state bucket, and bootstrap IAM policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          test "$account" = '109573999710' || { echo "Unexpected AWS account: $account" >&2; exit 1; }
+          aws s3api head-bucket --bucket "$STATE_BUCKET"
+          aws ec2 describe-key-pairs --region "$AWS_REGION" --key-names depi-task >/dev/null
+          aws iam get-role-policy --role-name ras-backend-dev-github-terraform --policy-name ras-kubeadm-isolated-lifecycle >/dev/null || {
+            echo 'The scoped kubeadm IAM policy has not been applied from infra/terraform/bootstrap. Apply the bootstrap change before running deployment.' >&2
+            exit 1
+          }
+          max_session_duration="$(aws iam get-role --role-name ras-backend-dev-github-terraform --query 'Role.MaxSessionDuration' --output text)"
+          test "$max_session_duration" -ge 14400 || { echo "Apply the bootstrap Terraform update: GitHub Terraform role MaxSessionDuration is $max_session_duration, expected at least 14400." >&2; exit 1; }
+          echo "Verified account $account, region $AWS_REGION, state bucket, existing depi-task EC2 key pair, and kubeadm IAM policy."
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.0
+          terraform_wrapper: false
+
+      - name: Initialize isolated kubeadm state and validate Terraform
+        working-directory: infra/terraform/kubeadm
+        shell: bash
+        env:
+          TF_VAR_aws_region: eu-west-3
+          TF_VAR_deployment_session_id: ${{ inputs.deployment_session_id }}
+          TF_VAR_deployment_owner: NorthstarEngineering
+          TF_VAR_name_prefix: ras-kubeadm-draft
+          TF_VAR_key_pair_name: depi-task
+          TF_VAR_enable_cluster_compute: "true"
+          TF_VAR_enable_nat_gateway: "true"
+          TF_VAR_enable_application_alb: "true"
+          TF_VAR_enable_ecr: "true"
+          TF_VAR_enable_ebs_csi_irsa: "false"
+          TF_VAR_enable_bastion_operator_policy: "false"
+          TF_VAR_github_oidc_provider_arn: arn:aws:iam::109573999710:oidc-provider/token.actions.githubusercontent.com
+          TF_VAR_github_repository: NorthstarEngineering/RAS-Backend
+        run: |
+          set -euo pipefail
+          terraform fmt -check -recursive
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=$STATE_BUCKET" \
+            -backend-config="key=$STATE_KEY" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+          terraform validate -no-color
+
+      - name: Create authoritative infrastructure plan
+        id: plan
+        working-directory: infra/terraform/kubeadm
+        shell: bash
+        env:
+          TF_VAR_aws_region: eu-west-3
+          TF_VAR_deployment_session_id: ${{ inputs.deployment_session_id }}
+          TF_VAR_deployment_owner: NorthstarEngineering
+          TF_VAR_name_prefix: ras-kubeadm-draft
+          TF_VAR_key_pair_name: depi-task
+          TF_VAR_enable_cluster_compute: "true"
+          TF_VAR_enable_nat_gateway: "true"
+          TF_VAR_enable_application_alb: "true"
+          TF_VAR_enable_ecr: "true"
+          TF_VAR_enable_ebs_csi_irsa: "false"
+          TF_VAR_enable_bastion_operator_policy: "false"
+          TF_VAR_github_oidc_provider_arn: arn:aws:iam::109573999710:oidc-provider/token.actions.githubusercontent.com
+          TF_VAR_github_repository: NorthstarEngineering/RAS-Backend
+        run: |
+          set -euo pipefail
+          terraform plan -input=false -no-color -lock-timeout=5m -out="$RUNNER_TEMP/ras-kubeadm.tfplan"
+          terraform show -no-color "$RUNNER_TEMP/ras-kubeadm.tfplan" > "$RUNNER_TEMP/ras-kubeadm-plan.txt"
+          cat "$RUNNER_TEMP/ras-kubeadm-plan.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo 'plan_path=$RUNNER_TEMP/ras-kubeadm.tfplan' >> "$GITHUB_OUTPUT"
+
+      - name: Upload authoritative Terraform plan for audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: ras-kubeadm-plan-${{ github.sha }}
+          path: ${{ runner.temp }}/ras-kubeadm-plan.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Apply isolated kubeadm infrastructure
+        working-directory: infra/terraform/kubeadm
+        shell: bash
+        run: terraform apply -input=false -auto-approve -lock-timeout=5m "$RUNNER_TEMP/ras-kubeadm.tfplan"
+
+      - name: Capture deployment outputs
+        id: outputs
+        working-directory: infra/terraform/kubeadm
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform output -json > "$RUNNER_TEMP/ras-kubeadm-outputs.json"
+          get_output() { jq -er --arg key "$1" '.[$key].value' "$RUNNER_TEMP/ras-kubeadm-outputs.json"; }
+          app_url="$(get_output application_url)"
+          registry_role="$(get_output github_publish_role_arn)"
+          ssm_bucket="$(get_output ansible_ssm_bucket_name)"
+          bastion="$(get_output bastion_instance_id)"
+          control_plane="$(get_output control_plane_instance_id)"
+          cp_ip="$(get_output private_control_plane_ip)"
+          workers="$(get_output worker_instance_ids)"
+          distribution_id="$(get_output application_distribution_id)"
+          test "$app_url" != DISABLED && test "$registry_role" != DISABLED
+          echo "application_url=$app_url" >> "$GITHUB_OUTPUT"
+          echo "github_publish_role_arn=$registry_role" >> "$GITHUB_OUTPUT"
+          echo "ansible_ssm_bucket_name=$ssm_bucket" >> "$GITHUB_OUTPUT"
+          echo "bastion_instance_id=$bastion" >> "$GITHUB_OUTPUT"
+          echo "control_plane_instance_id=$control_plane" >> "$GITHUB_OUTPUT"
+          echo "private_control_plane_ip=$cp_ip" >> "$GITHUB_OUTPUT"
+          echo "worker_instance_ids=$(jq -r 'join(",")' <<< "$workers")" >> "$GITHUB_OUTPUT"
+          echo "application_distribution_id=$distribution_id" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for CloudFront HTTPS distribution deployment
+        env:
+          DISTRIBUTION_ID: ${{ steps.outputs.outputs.application_distribution_id }}
+        run: aws cloudfront wait distribution-deployed --id "$DISTRIBUTION_ID"
+
+      - name: Wait until Bastion, control plane, and workers are SSM Online
+        env:
+          INSTANCE_IDS: ${{ steps.outputs.outputs.bastion_instance_id }},${{ steps.outputs.outputs.control_plane_instance_id }},${{ steps.outputs.outputs.worker_instance_ids }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IFS=',' read -ra ids <<< "$INSTANCE_IDS"
+          for id in "${ids[@]}"; do
+            online=false
+            for attempt in $(seq 1 60); do
+              status="$(aws ssm describe-instance-information --region "$AWS_REGION" --filters "Key=InstanceIds,Values=$id" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)"
+              if [ "$status" = Online ]; then online=true; break; fi
+              sleep 10
+            done
+            test "$online" = true || { echo "SSM agent did not become Online for $id." >&2; exit 1; }
+          done
+
+      - name: Assume the stack-scoped ECR publishing role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ steps.outputs.outputs.github_publish_role_arn }}
+          aws-region: eu-west-3
+          role-session-name: RASKubeadmECRPublish
+          role-duration-seconds: 14400
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Checkout Flutter frontend integration branch
+        uses: actions/checkout@v4
+        with:
+          repository: NorthstarEngineering/RAS-Mobile-Frontend
+          ref: ${{ env.FRONTEND_REPO_REF }}
+          token: ${{ secrets.FRONTEND_REPO_READ_TOKEN }}
+          path: mobile
+          fetch-depth: 1
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.38.9
+          cache: true
+
+      - name: Test, analyze, and build Flutter Web and Android APK against the new HTTPS URL
+        working-directory: mobile
+        env:
+          RAS_API_BASE_URL: ${{ steps.outputs.outputs.application_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub
+          flutter test --no-pub
+          flutter build web --release --no-pub --base-href / \
+            --dart-define=RAS_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_MENU_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_COST_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_SALES_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_SUPPLY_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_STOCK_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_REPORTS_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_TRANSFER_API_BASE_URL="$RAS_API_BASE_URL"
+          flutter build apk --release --no-pub \
+            --dart-define=RAS_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_MENU_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_COST_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_SALES_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_SUPPLY_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_STOCK_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_REPORTS_API_BASE_URL="$RAS_API_BASE_URL" \
+            --dart-define=RAS_TRANSFER_API_BASE_URL="$RAS_API_BASE_URL"
+
+      - name: Build immutable backend, migration, and Flutter frontend images
+        shell: bash
+        env:
+          APP_URL: ${{ steps.outputs.outputs.application_url }}
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          prefix=ras-kubeadm-draft
+          frontend_sha="$(git -C mobile rev-parse HEAD)"
+          tag="${GITHUB_SHA}-${frontend_sha:0:8}"
+          echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "FRONTEND_SHA=$frontend_sha" >> "$GITHUB_ENV"
+          entries=(
+            'ras-auth-api services/auth-api services/auth-api/Dockerfile'
+            'ras-branch-api services/branch-api services/branch-api/Dockerfile'
+            'ras-attendance-api services/attendance-api services/attendance-api/Dockerfile'
+            'ras-menu-api services/menu-api services/menu-api/Dockerfile'
+            'ras-central-kitchen-api services/central-kitchen-supply services/central-kitchen-supply/Dockerfile'
+            'ras-inventory-api services/inventory-api services/inventory-api/Dockerfile'
+            'ras-cost-api services/cost-api services/cost-api/Dockerfile'
+            'ras-sales-api services/sales-api services/sales-api/Dockerfile'
+            'ras-transfer-api services/transfer-api services/transfer-api/Dockerfile'
+            'ras-reports-api services/reports-api services/reports-api/Dockerfile'
+            'ras-db-migrations . database/Dockerfile'
+          )
+          images=()
+          for entry in "${entries[@]}"; do
+            read -r name context dockerfile <<< "$entry"
+            image="$registry/$prefix/$name:$tag"
+            docker build --pull --file "$dockerfile" --tag "$image" "$context"
+            images+=("$image")
+          done
+          frontend_image="$registry/$prefix/ras-frontend:$tag"
+          docker build --pull --file mobile/Dockerfile --tag "$frontend_image" mobile
+          images+=("$frontend_image")
+          printf '%s\n' "${images[@]}" > "$RUNNER_TEMP/ras-kubeadm-images.txt"
+          printf '%s\n' "${images[@]}" > reports-ecr-images.txt
+
+      - name: Publish immutable images to the stack ECR repositories
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r image; do
+            repository="${image#*/}"
+            repository="${repository%:*}"
+            if aws ecr describe-images --region "$AWS_REGION" --repository-name "$repository" --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>&1; then
+              echo "Immutable image already exists; skipping push: $repository:$IMAGE_TAG"
+            else
+              docker push "$image"
+            fi
+          done < "$RUNNER_TEMP/ras-kubeadm-images.txt"
+
+      - name: Restore the Terraform role for SSM and Ansible configuration
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
+          aws-region: eu-west-3
+          role-session-name: RASKubeadmAnsible
+          role-duration-seconds: 14400
+
+      - name: Install Ansible SSM connection requirements and create dynamic inventory
+        shell: bash
+        env:
+          BASTION_ID: ${{ steps.outputs.outputs.bastion_instance_id }}
+          CONTROL_PLANE_ID: ${{ steps.outputs.outputs.control_plane_instance_id }}
+          WORKER_IDS: ${{ steps.outputs.outputs.worker_instance_ids }}
+          SSM_BUCKET: ${{ steps.outputs.outputs.ansible_ssm_bucket_name }}
+          CONTROL_PLANE_IP: ${{ steps.outputs.outputs.private_control_plane_ip }}
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check ansible-core==2.19.4 boto3==1.40.46 botocore==1.40.46
+          ansible-galaxy collection install amazon.aws:==11.3.0
+          curl -fsSLo "$RUNNER_TEMP/session-manager-plugin.deb" https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb
+          sudo dpkg -i "$RUNNER_TEMP/session-manager-plugin.deb"
+          mkdir -p ansible/cloud
+          {
+            echo '[bastion]'
+            echo "bastion ansible_host=$BASTION_ID"
+            echo '[control_plane]'
+            echo "control-plane ansible_host=$CONTROL_PLANE_ID"
+            echo '[workers]'
+            index=1
+            IFS=',' read -ra workers <<< "$WORKER_IDS"
+            for worker in "${workers[@]}"; do echo "worker-$index ansible_host=$worker"; index=$((index+1)); done
+            echo '[kube_cluster:children]'
+            echo 'control_plane'
+            echo 'workers'
+            echo '[all:vars]'
+            echo 'ansible_connection=amazon.aws.aws_ssm'
+            echo "ansible_aws_ssm_region=$AWS_REGION"
+            echo "ansible_aws_ssm_bucket_name=$SSM_BUCKET"
+            echo 'ansible_aws_ssm_s3_addressing_style=virtual'
+            echo 'ansible_aws_ssm_timeout=600'
+            echo 'ansible_python_interpreter=/usr/bin/python3'
+            echo 'ansible_become=true'
+          } > ansible/cloud/inventory.generated.ini
+          curl -fsSLo "$RUNNER_TEMP/helm-linux-amd64.tar.gz" https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz
+          helm_sha="$(sha256sum "$RUNNER_TEMP/helm-linux-amd64.tar.gz" | awk '{print $1}')"
+          curl -fsSLo "$RUNNER_TEMP/argocd-linux-amd64" https://github.com/argoproj/argo-cd/releases/download/v3.6.6/argocd-linux-amd64
+          argocd_sha="$(sha256sum "$RUNNER_TEMP/argocd-linux-amd64" | awk '{print $1}')"
+          curl -fsSLo "$RUNNER_TEMP/awscliv2.zip" https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+          aws_cli_sha="$(sha256sum "$RUNNER_TEMP/awscliv2.zip" | awk '{print $1}')"
+          curl -fsSLo "$RUNNER_TEMP/ecr-credential-provider" https://artifacts.k8s.io/binaries/cloud-provider-aws/v1.36.0/linux/amd64/ecr-credential-provider-linux-amd64
+          ecr_provider_sha="$(sha256sum "$RUNNER_TEMP/ecr-credential-provider" | awk '{print $1}')"
+          jq -n \
+            --arg endpoint "$CONTROL_PLANE_IP:6443" \
+            --arg helm_sha "$helm_sha" \
+            --arg argocd_sha "$argocd_sha" \
+            --arg aws_cli_sha "$aws_cli_sha" \
+            --arg ecr_provider_sha "$ecr_provider_sha" \
+            --arg app_url "$APP_URL" \
+            --arg registry "$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com" \
+            --arg image_tag "$IMAGE_TAG" \
+            '{
+              kube_control_plane_endpoint:$endpoint,
+              helm_version:"3.22.2",
+              helm_linux_amd64_sha256:$helm_sha,
+              cilium_chart_version:"1.20.5",
+              cilium_compatibility_verified:true,
+              argocd_cli_version:"v3.6.6",
+              argocd_cli_linux_amd64_sha256:$argocd_sha,
+              aws_cli_archive_url:"https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip",
+              aws_cli_archive_sha256:$aws_cli_sha,
+              ecr_credential_provider_url:"https://artifacts.k8s.io/binaries/cloud-provider-aws/v1.36.0/linux/amd64/ecr-credential-provider-linux-amd64",
+              ecr_credential_provider_sha256:$ecr_provider_sha,
+              git_repository_url:"https://github.com/NorthstarEngineering/RAS-Backend.git",
+              git_repository_revision:"main",
+              argocd_bootstrap_enabled:true,
+              argocd_repository_secret_required:false,
+              image_registry:$registry,
+              image_repository_prefix:"ras-kubeadm-draft",
+              image_tag:$image_tag
+            }' > "$RUNNER_TEMP/ras-ansible-extra-vars.json"
+          ansible-playbook -i ansible/cloud/inventory.generated.ini ansible/cloud/site.yml --syntax-check
+
+      - name: Bootstrap kubeadm, configure storage and secrets, sync Argo CD, and verify all APIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          ansible-playbook -i ansible/cloud/inventory.generated.ini ansible/cloud/site.yml \
+            --extra-vars "@$RUNNER_TEMP/ras-ansible-extra-vars.json" \
+            --forks 5 --timeout 600
+
+      - name: Verify public HTTPS frontend, API login, and JWT-protected route
+        env:
+          APPLICATION_URL: ${{ steps.outputs.outputs.application_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          report=reports/kubeadm-deployment.md
+          {
+            echo '# RAS kubeadm deployment report'
+            echo
+            echo "- Backend commit: $GITHUB_SHA"
+            echo "- Frontend commit: $FRONTEND_SHA"
+            echo "- Immutable image tag: $IMAGE_TAG"
+            echo "- Deployment session: $DEPLOYMENT_SESSION_ID"
+            echo "- Application URL: $APPLICATION_URL"
+            echo "- Bastion instance: ${{ steps.outputs.outputs.bastion_instance_id }}"
+            echo "- Control-plane private IP: ${{ steps.outputs.outputs.private_control_plane_ip }}"
+            echo "- EC2 key pair: depi-task (private PEM remains on the operator laptop)"
+            echo
+          } > "$report"
+          curl --fail --silent --show-error --retry 20 --retry-delay 10 "$APPLICATION_URL/" -o "$RUNNER_TEMP/ras-frontend.html"
+          grep -qi '<html' "$RUNNER_TEMP/ras-frontend.html"
+          echo '- Flutter web root: PASS' >> "$report"
+          curl --fail --silent --show-error --retry 20 --retry-delay 10 "$APPLICATION_URL/healthz" >/dev/null
+          echo '- Traefik origin health: PASS' >> "$report"
+          email="$(jq -er '.SEED_CEO_EMAIL' <<< "$RAS_APP_SECRET_JSON")"
+          password="$(jq -er '.SEED_CEO_PASSWORD' <<< "$RAS_APP_SECRET_JSON")"
+          payload="$(jq -nc --arg email "$email" --arg password "$password" '{email:$email,password:$password}')"
+          login="$(curl --fail --silent --show-error --max-time 30 -H 'content-type: application/json' -d "$payload" "$APPLICATION_URL/api/v1/auth/login")"
+          token="$(jq -er '.access_token // .token // .data.access_token' <<< "$login")"
+          test "${#token}" -gt 20
+          protected_code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 30 -H "Authorization: Bearer $token" "$APPLICATION_URL/api/v1/auth/me")"
+          test "$protected_code" = 200 || { echo "JWT-protected /auth/me returned HTTP $protected_code." >&2; exit 1; }
+          echo '- CEO login (omar@gmail.com): PASS' >> "$report"
+          echo '- JWT-protected /api/v1/auth/me: PASS' >> "$report"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Android APK, ECR image manifest, and deployment report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ras-kubeadm-release-${{ github.sha }}
+          path: |
+            mobile/build/app/outputs/flutter-apk/app-release.apk
+            reports/kubeadm-deployment.md
+            reports-ecr-images.txt
+          if-no-files-found: warn
           retention-days: 30

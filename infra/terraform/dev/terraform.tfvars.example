@@ -17,3 +17,8 @@ application_instance_type = "t3.micro"
 database_instance_class   = "db.t4g.micro"
 database_allocated_storage_gib = 20
 database_backup_retention_days = 0
+
+# Existing EC2 key pair in eu-west-3. Keep its private .pem file on your laptop only.
+ssh_key_name = "depi-task"
+# Optional direct SSH: set your current public IP as a /32; otherwise use SSM/EC2 Instance Connect.
+# ssh_allowed_cidr = "YOUR_CURRENT_PUBLIC_IP/32"

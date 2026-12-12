@@ -1,3 +1,5 @@
+> **Historical audit only — not a deployment gate.** On 2026-12-12 the owner explicitly authorized the kubeadm stack to use available AWS credits and requested removal of Free Tier eligibility validation. This document is retained as historical account/cost research; its former provisioning restrictions are superseded by [the current full-build workflow](deployment/KUBEADM_FULL_BUILD_WORKFLOW.md). The current workflow does not perform a Free Tier eligibility check.
+
 # AWS kubeadm draft — Free Tier eligibility and usage review
 
 **Policy:** AWS resources may be used when applicable Free Tier allowances cover the account's actual usage. Covered normal charges are acceptable; list price need not be zero. Promotional credits must not pay for usage outside the Free Tier. Verify account, region, remaining and aggregate allowance for every resource before provisioning. Current evidence is incomplete, so this document is an investigation gate, not a permanent deployment prohibition. See [account review](aws-free-tier-audit.md).

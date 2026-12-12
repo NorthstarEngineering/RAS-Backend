@@ -1,3 +1,24 @@
+> **Current cloud integration update — 2026-12-12:** The older statements below that Menu/Sales/Cost/Reports/Transfer lack JWT validation and that no ingress exists are historical snapshots from the local rollout. The current backend branch includes JWT middleware across the ten APIs, and the kubeadm build workflow deploys a same-origin CloudFront HTTPS frontend/API endpoint through ALB and Traefik. Do not use those historical statements as current deployment guidance. See [KUBEADM_FULL_BUILD_WORKFLOW.md](deployment/KUBEADM_FULL_BUILD_WORKFLOW.md) and [KUBEADM_COMPLETION_MATRIX.md](deployment/KUBEADM_COMPLETION_MATRIX.md).
+
+## Current unified cloud ingress routes
+
+| Path prefix | Backend service | Port |
+|---|---|---:|
+| `/api/v1/auth`, `/api/v1/users` | auth-api | 9001 |
+| `/api/v1/branches` | branch-api | 9002 |
+| `/api/v1/attendance`, `/api/v1/employees`, `/api/v1/overtime` | attendance-api | 9003 |
+| `/api/v1/supply` | central-kitchen-supply | 9004 |
+| `/api/v1/menu` | menu-api | 9005 |
+| `/api/v1/sales` | sales-api | 9006 |
+| `/api/v1/cost` | cost-api | 9007 |
+| `/api/v1/transfers` | transfer-api | 9008 |
+| `/api/v1/reports` | reports-api | 9009 |
+| `/api/v1/inventory` | inventory-api | 9010 |
+
+All protected API requests must use `Authorization: Bearer <access_token>`. User identity and role are derived from the verified JWT, not caller-supplied identity headers. The Flutter web app and APIs share the same CloudFront origin, so browser calls do not need cross-origin CORS configuration. Existing unsupported contracts (such as sales history, attendance history, and a dedicated pricing API) remain unsupported and should not be presented as implemented UI features.
+
+---
+
 # AI Frontend ↔ Backend Sync (`Antigravity` ↔ `Codex`)
 
 Last Updated: 2026-12-06T17:15:12+02:00

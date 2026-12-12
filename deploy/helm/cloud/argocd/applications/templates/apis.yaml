@@ -13,6 +13,10 @@ spec:
     path: deploy/helm/cloud/ras-apis
     helm:
       releaseName: ras-cloud
+      values: |
+        imageRegistry: {{ .Values.imageRegistry | quote }}
+        imageRepositoryPrefix: {{ .Values.imageRepositoryPrefix | quote }}
+        imageTag: {{ .Values.imageTag | quote }}
   destination:
     server: https://kubernetes.default.svc
     namespace: ras
