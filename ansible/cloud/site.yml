@@ -537,6 +537,52 @@
       changed_when: false
       when: argocd_bootstrap_enabled | bool
 
+    - name: Load short-lived ECR pull token from the protected workflow environment
+      ansible.builtin.set_fact:
+        ras_ecr_password: "{{ lookup('env', 'RAS_ECR_PASSWORD') }}"
+      no_log: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Require a current ECR pull token
+      ansible.builtin.assert:
+        that:
+          - ras_ecr_password | length > 0
+          - image_registry | length > 0
+        fail_msg: "A short-lived ECR pull token and registry are required before scheduling private images."
+      no_log: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Create or refresh the namespace ECR image-pull Secret
+      ansible.builtin.shell: |
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras create secret docker-registry ras-ecr-pull \
+          --docker-server="{{ image_registry }}" --docker-username=AWS --docker-password="$RAS_ECR_PASSWORD" \
+          --dry-run=client -o yaml | kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f -
+      args:
+        executable: /bin/bash
+      environment:
+        RAS_ECR_PASSWORD: "{{ ras_ecr_password }}"
+      no_log: true
+      changed_when: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Attach the ECR pull Secret to the namespace default ServiceAccount
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - patch
+          - serviceaccount
+          - default
+          - -n
+          - ras
+          - --type
+          - merge
+          - -p
+          - '{"imagePullSecrets":[{"name":"ras-ecr-pull"}]}'
+      changed_when: true
+      when: argocd_bootstrap_enabled | bool
+
     - name: Write protected Kubernetes Secret manifest
       ansible.builtin.copy:
         dest: /etc/ras/ras-cloud-secrets.yaml
