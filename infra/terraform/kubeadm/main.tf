@@ -513,6 +513,7 @@ resource "aws_ecr_repository" "service" {
   for_each             = var.enable_ecr ? local.ecr_repositories : toset([])
   name                 = "${var.name_prefix}/${each.value}"
   image_tag_mutability = "IMMUTABLE"
+  force_delete         = true
   image_scanning_configuration { scan_on_push = true }
   encryption_configuration { encryption_type = "AES256" }
   tags = { Name = each.value }
