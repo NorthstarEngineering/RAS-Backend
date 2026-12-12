@@ -664,13 +664,30 @@ resource "aws_iam_role_policy" "github_terraform_kubeadm" {
         Resource = "*"
       },
       {
-        Sid      = "ManageOnlyKubeadmCloudFrontResources"
+        Sid      = "TagOnlyNewKubeadmCloudFrontResources"
+        Effect   = "Allow"
+        Action   = "cloudfront:TagResource"
+        Resource = [
+          "arn:aws:cloudfront::${data.aws_caller_identity.current.account_id}:distribution/*",
+          "arn:aws:cloudfront::${data.aws_caller_identity.current.account_id}:cache-policy/*",
+          "arn:aws:cloudfront::${data.aws_caller_identity.current.account_id}:origin-request-policy/*"
+        ]
+        Condition = {
+          StringEquals = {
+            "aws:RequestTag/Project" = "RAS-Kubeadm-Temporary"
+            "aws:RequestTag/Owner"   = "NorthstarEngineering"
+          }
+          StringLike = { "aws:RequestTag/DeploymentSession" = "ras-kubeadm-*" }
+        }
+      },
+      {
+        Sid      = "ManageOnlyTaggedKubeadmCloudFrontResources"
         Effect   = "Allow"
         Action   = [
           "cloudfront:GetDistribution", "cloudfront:GetDistributionConfig", "cloudfront:UpdateDistribution",
-          "cloudfront:DeleteDistribution", "cloudfront:ListTagsForResource", "cloudfront:TagResource",
-          "cloudfront:UntagResource", "cloudfront:GetCachePolicy", "cloudfront:GetCachePolicyConfig",
-          "cloudfront:UpdateCachePolicy", "cloudfront:DeleteCachePolicy", "cloudfront:GetOriginRequestPolicy",
+          "cloudfront:DeleteDistribution", "cloudfront:ListTagsForResource", "cloudfront:UntagResource",
+          "cloudfront:GetCachePolicy", "cloudfront:GetCachePolicyConfig", "cloudfront:UpdateCachePolicy",
+          "cloudfront:DeleteCachePolicy", "cloudfront:GetOriginRequestPolicy",
           "cloudfront:GetOriginRequestPolicyConfig", "cloudfront:UpdateOriginRequestPolicy",
           "cloudfront:DeleteOriginRequestPolicy"
         ]
@@ -679,6 +696,13 @@ resource "aws_iam_role_policy" "github_terraform_kubeadm" {
           "arn:aws:cloudfront::${data.aws_caller_identity.current.account_id}:cache-policy/*",
           "arn:aws:cloudfront::${data.aws_caller_identity.current.account_id}:origin-request-policy/*"
         ]
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/Project" = "RAS-Kubeadm-Temporary"
+            "aws:ResourceTag/Owner"   = "NorthstarEngineering"
+          }
+          StringLike = { "aws:ResourceTag/DeploymentSession" = "ras-kubeadm-*" }
+        }
       },
       {
         Sid      = "StartSsmSessionsOnlyOnKubeadmInstances"
