@@ -258,7 +258,6 @@
   hosts: workers
   become: true
   gather_facts: false
-  vars:
   tasks:
     - name: Check whether this worker already joined
       ansible.builtin.stat:
@@ -286,6 +285,37 @@
       when: not worker_kubelet_config.stat.exists
       no_log: true
 
+- name: Install local-path dynamic storage before application PVCs
+  hosts: control_plane
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install the pinned Rancher local-path provisioner
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - apply
+          - -f
+          - https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.34/deploy/local-path-storage.yaml
+      register: local_path_apply
+      changed_when: "'created' in local_path_apply.stdout or 'configured' in local_path_apply.stdout"
+
+    - name: Wait for local-path provisioner readiness
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - -n
+          - local-path-storage
+          - rollout
+          - status
+          - deployment/local-path-provisioner
+          - --timeout=5m
+      changed_when: false
+
 - name: Install private Argo CD after the cluster network and worker nodes are ready
   hosts: control_plane
   become: true
@@ -296,6 +326,9 @@
     git_repository_revision: "main"
     argocd_repository_secret_name: "ras-gitops-repository"
     argocd_repository_secret_required: false
+    image_registry: ""
+    image_repository_prefix: "ras-kubeadm-draft"
+    image_tag: ""
     helm_version: "3.22.1"
     helm_linux_amd64_sha256: ""
   tasks:
@@ -445,6 +478,148 @@
       no_log: true
       when: argocd_bootstrap_enabled | bool and argocd_repository_secret_required | bool
 
+    - name: Load application secret JSON from the protected workflow environment
+      ansible.builtin.set_fact:
+        ras_app_secret_data: "{{ lookup('env', 'RAS_APP_SECRET_JSON') | from_json }}"
+      no_log: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Validate the required application and CEO seed secret keys
+      ansible.builtin.assert:
+        that:
+          - ras_app_secret_data is mapping
+          - ras_app_secret_data.JWT_SECRET | default('') | length >= 32
+          - ras_app_secret_data.MIGRATION_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.AUTH_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.BRANCH_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.ATTENDANCE_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.MENU_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.INVENTORY_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.CENTRAL_KITCHEN_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.COST_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.SALES_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.TRANSFER_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.REPORTS_DB_PASSWORD | default('') | length >= 20
+          - ras_app_secret_data.SEED_CEO_NAME | default('') | length > 0
+          - ras_app_secret_data.SEED_CEO_EMAIL | default('') == 'omar@gmail.com'
+          - ras_app_secret_data.SEED_CEO_PASSWORD | default('') | length >= 10
+        fail_msg: "The protected application secret must include JWT, all ten database passwords, and the requested CEO seed credentials."
+      no_log: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Create the namespace for application services
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - create
+          - namespace
+          - ras
+          - --dry-run=client
+          - -o
+          - yaml
+      register: ras_namespace_manifest
+      changed_when: false
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Apply application namespace
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - apply
+          - -f
+          - "-"
+      args:
+        stdin: "{{ ras_namespace_manifest.stdout }}"
+      changed_when: false
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Write protected Kubernetes Secret manifest
+      ansible.builtin.copy:
+        dest: /etc/ras/ras-cloud-secrets.yaml
+        owner: root
+        group: root
+        mode: "0600"
+        content: "{{ {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'ras-cloud-secrets', 'namespace': 'ras'}, 'type': 'Opaque', 'stringData': ras_app_secret_data} | to_nice_yaml }}"
+      no_log: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Apply the protected application Secret
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - /etc/kubernetes/admin.conf
+          - apply
+          - -f
+          - /etc/ras/ras-cloud-secrets.yaml
+      no_log: true
+      changed_when: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Remove temporary application Secret manifest
+      ansible.builtin.file:
+        path: /etc/ras/ras-cloud-secrets.yaml
+        state: absent
+      no_log: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Generate a self-signed PostgreSQL TLS certificate with the service DNS SAN
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -nodes
+          - -newkey
+          - rsa:2048
+          - -keyout
+          - /etc/ras/postgres-tls.key
+          - -out
+          - /etc/ras/postgres-tls.crt
+          - -days
+          - "365"
+          - -subj
+          - /CN=postgres.ras.svc.cluster.local
+          - -addext
+          - subjectAltName=DNS:postgres.ras.svc.cluster.local
+      args:
+        creates: /etc/ras/postgres-tls.crt
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Protect PostgreSQL TLS private key
+      ansible.builtin.file:
+        path: /etc/ras/postgres-tls.key
+        owner: root
+        group: root
+        mode: "0600"
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Create or update PostgreSQL server TLS Secret
+      ansible.builtin.shell: |
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras create secret tls ras-postgres-server-tls \
+          --cert=/etc/ras/postgres-tls.crt --key=/etc/ras/postgres-tls.key \
+          --dry-run=client -o yaml | kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f -
+      args:
+        executable: /bin/bash
+      no_log: true
+      changed_when: true
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Create or update PostgreSQL client CA Secret
+      ansible.builtin.shell: |
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n ras create secret generic ras-postgres-client-ca \
+          --from-file=ca.crt=/etc/ras/postgres-tls.crt \
+          --dry-run=client -o yaml | kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f -
+      args:
+        executable: /bin/bash
+      no_log: true
+      changed_when: true
+      when: argocd_bootstrap_enabled | bool
+
     - name: Copy the root Application template without credentials
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../deploy/helm/cloud/argocd/application.yaml"
@@ -461,11 +636,31 @@
         replace: "{{ git_repository_url | to_json }}"
       when: argocd_bootstrap_enabled | bool
 
+    - name: Replace ECR registry, repository prefix, and immutable image tag
+      ansible.builtin.replace:
+        path: /etc/ras/argocd-root-application.yaml
+        regexp: "{{ item.pattern }}"
+        replace: "{{ item.value }}"
+      loop:
+        - { pattern: "REPLACE_ECR_REGISTRY", value: "{{ image_registry }}" }
+        - { pattern: "ras-kubeadm-draft", value: "{{ image_repository_prefix }}" }
+        - { pattern: "REPLACE_IMAGE_TAG", value: "{{ image_tag }}" }
+      when: argocd_bootstrap_enabled | bool
+
     - name: Set the requested revision for the root and child Applications
       ansible.builtin.replace:
         path: /etc/ras/argocd-root-application.yaml
         regexp: 'targetRevision: main'
         replace: "targetRevision: {{ git_repository_revision | to_json }}"
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Require non-empty immutable image coordinates
+      ansible.builtin.assert:
+        that:
+          - image_registry | length > 0
+          - image_tag | length >= 7
+          - image_repository_prefix | length > 0
+        fail_msg: "The ECR registry, repository prefix, and immutable commit tag must be provided."
       when: argocd_bootstrap_enabled | bool
 
     - name: Apply the Argo root Application only after its external credential is verified
@@ -479,6 +674,27 @@
           - /etc/ras/argocd-root-application.yaml
       register: argocd_root_apply
       changed_when: "'created' in argocd_root_apply.stdout or 'configured' in argocd_root_apply.stdout"
+      when: argocd_bootstrap_enabled | bool
+
+    - name: Wait until all required Argo CD child applications are Healthy
+      ansible.builtin.shell: |
+        set -euo pipefail
+        required=(ras-cloud-ingress-controller ras-cloud-postgres ras-cloud-database-jobs ras-cloud-apis ras-cloud-monitoring ras-cloud-loki ras-cloud-frontend)
+        for attempt in $(seq 1 90); do
+          healthy=0
+          for app in "${required[@]}"; do
+            status="$(kubectl --kubeconfig /etc/kubernetes/admin.conf -n argocd get application "$app" -o jsonpath='{.status.health.status}' 2>/dev/null || true)"
+            sync="$(kubectl --kubeconfig /etc/kubernetes/admin.conf -n argocd get application "$app" -o jsonpath='{.status.sync.status}' 2>/dev/null || true)"
+            if [ "$status" = Healthy ] && [ "$sync" = Synced ]; then healthy=$((healthy + 1)); fi
+          done
+          if [ "$healthy" -eq "${#required[@]}" ]; then exit 0; fi
+          sleep 20
+        done
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n argocd get applications
+        exit 1
+      args:
+        executable: /bin/bash
+      changed_when: false
       when: argocd_bootstrap_enabled | bool
 
 - name: Install administration tools on the private bastion
