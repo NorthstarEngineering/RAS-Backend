@@ -159,5 +159,5 @@ variable "github_repository" {
 variable "kubernetes_version" {
   description = "Kubernetes minor version aligned with the Ansible playbook."
   type        = string
-  default     = "v1.37"
+  default     = "v1.36"
 }
