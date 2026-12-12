@@ -1,0 +1,28 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ras-cloud-frontend
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  project: default
+  source:
+    repoURL: {{ .Values.gitRepositoryURL | quote }}
+    targetRevision: {{ .Values.targetRevision | quote }}
+    path: deploy/helm/cloud/frontend
+    helm:
+      releaseName: ras-frontend
+      values: |
+        imageRegistry: {{ .Values.imageRegistry | quote }}
+        imageRepositoryPrefix: {{ .Values.imageRepositoryPrefix | quote }}
+        imageTag: {{ .Values.imageTag | quote }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ras
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
