@@ -8,7 +8,7 @@ This document describes the manual full build and the exact preflight configurat
 - Encrypted 80 GiB gp3 root volumes on EC2 nodes.
 - Private ECR repositories for the ten Go APIs, Goose migration image, and Flutter web frontend.
 - A dedicated encrypted, public-access-blocked, non-versioned S3 bucket for temporary Ansible-over-SSM file transfers. It is not the Terraform state bucket.
-- kubeadm Kubernetes 1.36, Cilium 1.20.5, Helm 3.22.1, Argo CD, and the official Kubernetes ECR credential-provider binary on every node.
+- kubeadm Kubernetes 1.36, Cilium 1.20.5, Helm 3.22.2, Argo CD, and the official Kubernetes ECR credential-provider binary on every node.
 - Rancher local-path provisioner for PostgreSQL, Prometheus, Grafana, and Loki PVCs.
 - PostgreSQL, database bootstrap/migration Jobs, all ten Go APIs, Traefik, Prometheus, Grafana, blackbox exporter, Loki, Grafana Alloy log collection, and the Flutter frontend through Argo CD.
 - A CloudFront default-domain HTTPS endpoint. The ALB origin accepts HTTP only from CloudFront's origin-facing managed prefix list; the origin hop is HTTP inside the AWS edge-to-origin path. A custom domain/ACM certificate can be added later for TLS all the way to the origin.
