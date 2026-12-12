@@ -497,6 +497,7 @@ jobs:
         shell: bash
         env:
           CONFIRMATION: ${{ inputs.confirm_kubeadm_deployment }}
+          CEO_INITIAL_PASSWORD: ${{ secrets.RAS_CEO_INITIAL_PASSWORD }}
         run: |
           set -euo pipefail
           test "$CONFIRMATION" = 'DEPLOY RAS KUBEADM' || { echo 'Type DEPLOY RAS KUBEADM.' >&2; exit 1; }
@@ -519,14 +520,18 @@ jobs:
             (.COST_DB_PASSWORD | type == "string" and length >= 20) and
             (.SALES_DB_PASSWORD | type == "string" and length >= 20) and
             (.TRANSFER_DB_PASSWORD | type == "string" and length >= 20) and
-            (.REPORTS_DB_PASSWORD | type == "string" and length >= 20) and
-            (.SEED_CEO_NAME | type == "string" and length > 0) and
-            .SEED_CEO_EMAIL == "omar@gmail.com" and
-            .SEED_CEO_PASSWORD == "Omar@12345"
+            (.REPORTS_DB_PASSWORD | type == "string" and length >= 20)
           ' <<< "$APP_SECRET_JSON" >/dev/null || {
-            echo 'TF_VAR_APP_SECRET_JSON must contain all ten DB passwords, a 32+ character JWT_SECRET, SEED_CEO_EMAIL=omar@gmail.com, and SEED_CEO_PASSWORD=Omar@12345.' >&2
+            echo 'TF_VAR_APP_SECRET_JSON must contain all ten database passwords and a JWT_SECRET of at least 32 characters.' >&2
             exit 1
           }
+          [[ "${#CEO_INITIAL_PASSWORD}" -ge 10 && "$CEO_INITIAL_PASSWORD" =~ [A-Za-z] && "$CEO_INITIAL_PASSWORD" =~ [0-9] ]] || {
+            echo 'RAS_CEO_INITIAL_PASSWORD must satisfy the Auth API policy: 10-72 characters with at least one letter and one digit.' >&2
+            exit 1
+          }
+          merged_secret="$(jq -c --arg name 'CEO' --arg email 'omar@gmail.com' --arg password "$CEO_INITIAL_PASSWORD" '. + {SEED_CEO_NAME:$name,SEED_CEO_EMAIL:$email,SEED_CEO_PASSWORD:$password}' <<< "$APP_SECRET_JSON")"
+          echo "::add-mask::$merged_secret"
+          printf 'RAS_APP_SECRET_JSON=%s\n' "$merged_secret" >> "$GITHUB_ENV"
 
       - name: Configure the isolated Terraform deployment role
         uses: aws-actions/configure-aws-credentials@v4
