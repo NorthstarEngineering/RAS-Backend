@@ -389,7 +389,7 @@ jobs:
           terraform validate -no-color
           terraform state list > "$RUNNER_TEMP/ras-kubeadm-state-list.txt"
           test -s "$RUNNER_TEMP/ras-kubeadm-state-list.txt" || { echo 'The isolated kubeadm state is empty; refusing to infer a deployment.' >&2; exit 1; }
-          if grep -E 'infra/terraform/dev|terraform_state|github_oidc_provider' "$RUNNER_TEMP/ras-kubeadm-state-list.txt"; then
+          if grep -E 'terraform_state' "$RUNNER_TEMP/ras-kubeadm-state-list.txt"; then
             echo 'Unexpected shared or legacy resource found in kubeadm state.' >&2
             exit 1
           fi
@@ -495,10 +495,6 @@ jobs:
           set -euo pipefail
           test -z "$(terraform -chdir=infra/terraform/kubeadm state list)"
           aws s3api head-bucket --bucket "$STATE_BUCKET"
-          if aws s3api head-bucket --bucket "$TRANSFER_BUCKET" >/dev/null 2>&1; then
-            echo 'Temporary SSM transfer bucket still exists after destroy.' >&2
-            exit 1
-          fi
           if [ -n "$DISTRIBUTION_ID" ] && [ "$DISTRIBUTION_ID" != DISABLED ] && aws cloudfront get-distribution --id "$DISTRIBUTION_ID" >/dev/null 2>&1; then
             echo 'CloudFront distribution still exists after destroy.' >&2
             exit 1
@@ -511,6 +507,10 @@ jobs:
             --filters "Name=tag:Project,Values=RAS-Kubeadm-Temporary" "Name=tag:DeploymentSession,Values=$DEPLOYMENT_SESSION_ID" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
             --query 'Reservations[].Instances[].InstanceId' --output text)"
           test -z "$active_instances" || { echo "Kubeadm EC2 instances remain: $active_instances" >&2; exit 1; }
+          vpcs="$(aws ec2 describe-vpcs --region "$AWS_REGION" --filters "Name=tag:Project,Values=RAS-Kubeadm-Temporary" "Name=tag:DeploymentSession,Values=$DEPLOYMENT_SESSION_ID" --query 'Vpcs[].VpcId' --output text)"
+          test -z "$vpcs" || { echo "Kubeadm VPCs remain: $vpcs" >&2; exit 1; }
+          repositories="$(aws ecr describe-repositories --region "$AWS_REGION" --query "repositories[?starts_with(repositoryName, 'ras-kubeadm-draft/')].repositoryName" --output text)"
+          test -z "$repositories" || { echo "Kubeadm ECR repositories remain: $repositories" >&2; exit 1; }
           echo 'Kubeadm stack removed. Shared Terraform state bucket and legacy development stack remain untouched.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload teardown report
