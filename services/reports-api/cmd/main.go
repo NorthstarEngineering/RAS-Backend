@@ -76,6 +76,7 @@ func main() {
 	api := router.Group("/api/v1")
 	api.Use(authn.Middleware(jwtSecret))
 	handler.RegisterRoutes(api)
+	registerAIRoutes(api)
 
 	port := getEnv("PORT", "9009")
 	log.Printf("🚀 Reports API listening on :%s", port)
