@@ -1,13 +1,15 @@
 #requires -Version 7.0
 <#
-Exports the live RAS PostgreSQL schema (no table rows) and pushes that snapshot
-to a dedicated Git branch. Full database contents are deliberately never
-written to GitHub. Use RAS_DATABASE_URL from a secure environment variable.
+Creates a FULL local PostgreSQL backup outside the repository, exports a
+schema-only SQL snapshot into the repository, and pushes only that schema
+snapshot to a dedicated branch. Database rows and secrets are never committed.
+Set RAS_DATABASE_URL securely before running.
 #>
 [CmdletBinding()]
 param(
     [string]$DatabaseUrl = $env:RAS_DATABASE_URL,
-    [string]$Branch = ("chore/db-schema-snapshot-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+    [string]$Branch = ("chore/db-schema-snapshot-" + (Get-Date -Format "yyyyMMdd-HHmmss")),
+    [string]$BackupDirectory = (Join-Path $env:USERPROFILE "Documents\RAS-Database-Backups")
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,14 +17,13 @@ Set-StrictMode -Version Latest
 
 function Require-Command([string]$Name) {
     if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
-        throw "Required command '$Name' was not found. Install it and retry."
+        throw "Required command '$Name' was not found. Install PostgreSQL client tools and Git."
     }
 }
 
 if ([string]::IsNullOrWhiteSpace($DatabaseUrl)) {
-    throw "Set RAS_DATABASE_URL in this PowerShell session. Do not put credentials in the script or command history."
+    throw "Set RAS_DATABASE_URL in this PowerShell session. Do not put credentials in this script or Git."
 }
-
 Require-Command "pg_dump"
 Require-Command "git"
 
@@ -36,50 +37,56 @@ $remote = (& git remote get-url origin 2>$null)
 if ($LASTEXITCODE -ne 0 -or $remote -notmatch "github\.com[:/]NorthstarEngineering/RAS-Backend(\.git)?$") {
     throw "The origin remote is not NorthstarEngineering/RAS-Backend. Refusing to push."
 }
-
-$status = (& git status --porcelain)
-if ($status) {
-    throw "Working tree is not clean. Commit or stash existing changes before running this script."
+if (& git status --porcelain) {
+    throw "Working tree is not clean. Commit or stash existing changes first."
 }
 
+New-Item -ItemType Directory -Force -Path $BackupDirectory | Out-Null
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$fullBackup = Join-Path $BackupDirectory "restaurant_db-$stamp.dump"
 $schemaDir = Join-Path $repoRoot "database/schema-snapshot"
-New-Item -ItemType Directory -Force -Path $schemaDir | Out-Null
 $schemaFile = Join-Path $schemaDir "restaurant_db_schema.sql"
-$tempFile = "$schemaFile.tmp"
+$tempSchema = "$schemaFile.tmp"
 
 try {
-    & pg_dump --dbname="$DatabaseUrl" --schema-only --no-owner --no-privileges --format=plain --file="$tempFile"
-    if ($LASTEXITCODE -ne 0) { throw "pg_dump failed; no Git changes were made." }
-    if (-not (Test-Path $tempFile) -or (Get-Item $tempFile).Length -lt 100) {
+    # Full database backup is stored in Documents, never inside the Git repository.
+    & pg_dump --dbname="$DatabaseUrl" --format=custom --no-owner --no-privileges --file="$fullBackup"
+    if ($LASTEXITCODE -ne 0) { throw "Full database backup failed." }
+    if (-not (Test-Path $fullBackup) -or (Get-Item $fullBackup).Length -lt 100) {
+        throw "Full backup is empty or unexpectedly small."
+    }
+
+    # Only this schema-only file is eligible for Git.
+    New-Item -ItemType Directory -Force -Path $schemaDir | Out-Null
+    & pg_dump --dbname="$DatabaseUrl" --schema-only --no-owner --no-privileges --format=plain --file="$tempSchema"
+    if ($LASTEXITCODE -ne 0) { throw "Schema export failed." }
+    if (-not (Test-Path $tempSchema) -or (Get-Item $tempSchema).Length -lt 100) {
         throw "Schema export is empty or unexpectedly small."
     }
-    Move-Item -Force $tempFile $schemaFile
+    Move-Item -Force $tempSchema $schemaFile
 
-    # The snapshot is structure-only. Ensure no common data-dump markers are present.
-    $sample = Get-Content -Path $schemaFile -TotalCount 30 -Raw
-    if ($sample -match "COPY public\.|INSERT INTO public\.") {
-        throw "Unexpected row-data statements found. Refusing to commit."
+    # Defensive check: a schema-only dump should contain no table-data statements.
+    $dumpText = Get-Content -Path $schemaFile -Raw
+    if ($dumpText -match "(?im)^COPY\s+.+\s+FROM\s+stdin;|^INSERT\s+INTO\s+") {
+        throw "Row-data statements detected in schema export. Refusing to commit."
     }
 
     & git switch -c $Branch
     if ($LASTEXITCODE -ne 0) { throw "Could not create branch '$Branch'." }
-
     & git add -- "database/schema-snapshot/restaurant_db_schema.sql"
     if ($LASTEXITCODE -ne 0) { throw "git add failed." }
-
     & git commit -m "chore(database): add live PostgreSQL schema snapshot"
     if ($LASTEXITCODE -ne 0) { throw "git commit failed." }
-
     & git push -u origin $Branch
-    if ($LASTEXITCODE -ne 0) { throw "Push failed. The local commit is preserved on branch '$Branch'." }
+    if ($LASTEXITCODE -ne 0) { throw "Push failed. Local branch '$Branch' and backup are preserved." }
 
     Write-Host ""
-    Write-Host "Schema-only snapshot pushed successfully." -ForegroundColor Green
+    Write-Host "Database backup created locally; schema snapshot pushed." -ForegroundColor Green
+    Write-Host "Full backup (NOT committed): $fullBackup"
+    Write-Host "Schema snapshot (committed): database/schema-snapshot/restaurant_db_schema.sql"
     Write-Host "Branch: $Branch"
-    Write-Host "File: database/schema-snapshot/restaurant_db_schema.sql"
-    Write-Host "No table rows, passwords, Terraform state, or database backups were committed."
-    Write-Host "Open a pull request to merge this branch."
+    Write-Host "Open a pull request to merge the schema snapshot."
 }
 finally {
-    if (Test-Path $tempFile) { Remove-Item -Force $tempFile }
+    if (Test-Path $tempSchema) { Remove-Item -Force $tempSchema }
 }
