@@ -29,7 +29,7 @@ func TestModelEvaluationEndpointReturnsExperimentalSampleMetrics(t *testing.T) {
 		"Inventory Waste",
 		"Staffing Anomaly Detection",
 		"Public Sushi Data Analytics sample dataset",
-		"not approved for operational recommendations",
+		"Not approved for operational recommendations.",
 	} {
 		if !contains(body, expected) {
 			t.Errorf("response is missing %q", expected)
