@@ -2,6 +2,11 @@ name: Terraform fast preflight
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform-preflight.yml"
   push:
     branches: [main]
     paths:
@@ -12,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ras-terraform-preflight
+  group: ras-terraform-preflight-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,56 +26,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Terraform
-        uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.16.0
           terraform_wrapper: false
-
-      - name: Show Terraform version
-        run: terraform version
-
-      - name: Check formatting and show exact diff
-        run: terraform -chdir=infra/terraform fmt -diff -check -recursive
-
-      - name: Remove stale local provider installations
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf infra/terraform/bootstrap/.terraform
-          rm -rf infra/terraform/dev/.terraform
-          # Do not reuse an external plugin cache that may contain a corrupt package.
-          unset TF_PLUGIN_CACHE_DIR
-
-      - name: Recalculate bootstrap provider checksums for Linux runner
-        run: terraform -chdir=infra/terraform/bootstrap providers lock -platform=linux_amd64
-
-      - name: Initialize bootstrap module without configuring remote state
-        run: terraform -chdir=infra/terraform/bootstrap init -backend=false -input=false -lockfile=readonly
-
+      - run: terraform -chdir=infra/terraform fmt -diff -check -recursive
       - name: Validate bootstrap module
-        run: terraform -chdir=infra/terraform/bootstrap validate -no-color
-
-      - name: Initialize development module and install local modules
-        run: terraform -chdir=infra/terraform/dev init -backend=false -input=false
-
-      - name: Recalculate development provider checksums for Linux runner
-        run: terraform -chdir=infra/terraform/dev providers lock -platform=linux_amd64
-
-      - name: Reinitialize development module with locked providers
-        run: terraform -chdir=infra/terraform/dev init -backend=false -input=false -lockfile=readonly
-
+        run: |
+          terraform -chdir=infra/terraform/bootstrap init -backend=false -input=false
+          terraform -chdir=infra/terraform/bootstrap validate -no-color
       - name: Validate development module
-        run: terraform -chdir=infra/terraform/dev validate -no-color
+        run: |
+          terraform -chdir=infra/terraform/dev init -backend=false -input=false
+          terraform -chdir=infra/terraform/dev validate -no-color
 
   development-plan:
-    name: Read-only development Terraform plan
+    name: Read-only AWS state check and Terraform plan
     needs: terraform-preflight
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     environment: development-publish
     permissions:
       contents: read
@@ -81,42 +56,29 @@ jobs:
       TF_VAR_app_secret_json: ${{ secrets.TF_VAR_APP_SECRET_JSON }}
       TF_VAR_database_master_password: ${{ secrets.TF_VAR_DATABASE_MASTER_PASSWORD }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Terraform
-        uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.16.0
           terraform_wrapper: false
-
-      - name: Initialize development module and install local modules
-        run: terraform -chdir=infra/terraform/dev init -backend=false -input=false
-
-      - name: Recalculate development provider checksums for Linux runner
-        run: terraform -chdir=infra/terraform/dev providers lock -platform=linux_amd64
-
       - name: Configure read-only planning credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_TO_ASSUME }}
           aws-region: ${{ vars.AWS_REGION }}
-
-      - name: Verify AWS account and state bucket
+      - name: Verify AWS account and remote state bucket
         shell: bash
         run: |
           set -euo pipefail
           account_id="$(aws sts get-caller-identity --query Account --output text)"
-          test "$account_id" = '109573999710' || { echo "Unexpected AWS account: $account_id" >&2; exit 1; }
-          test "$AWS_REGION" = 'eu-west-3' || { echo "Unexpected AWS region: $AWS_REGION" >&2; exit 1; }
+          test "$account_id" = '109573999710'
+          test "$AWS_REGION" = 'eu-west-3'
           aws s3api head-bucket --bucket "ras-backend-tfstate-109573999710-$AWS_REGION"
-
-      - name: Initialize development remote state and create plan only
+      - name: Initialize remote state and create read-only plan
         working-directory: infra/terraform/dev
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf .terraform
           terraform init -input=false -reconfigure -lockfile=readonly \
             -backend-config="bucket=ras-backend-tfstate-109573999710-$AWS_REGION" \
             -backend-config="key=ras-backend/dev/terraform.tfstate" \
@@ -130,14 +92,12 @@ jobs:
           python - "$RUNNER_TEMP/ras-dev-preflight.json" <<'PY'
           import json, sys
           plan = json.load(open(sys.argv[1], encoding="utf-8"))
-          changes = []
           counts = {"create": 0, "update": 0, "delete": 0, "replace": 0, "no-op": 0}
           for item in plan.get("resource_changes", []):
               actions = item.get("change", {}).get("actions", [])
               if actions == ["no-op"]:
                   counts["no-op"] += 1
-                  continue
-              if actions == ["create"]:
+              elif actions == ["create"]:
                   counts["create"] += 1
               elif actions == ["update"]:
                   counts["update"] += 1
@@ -145,10 +105,6 @@ jobs:
                   counts["delete"] += 1
               elif "delete" in actions and "create" in actions:
                   counts["replace"] += 1
-              changes.append((item.get("address", "?"), ",".join(actions)))
-          print("Terraform plan resource-action summary (no values or secrets):")
           print(json.dumps(counts, indent=2))
-          for address, actions in changes:
-              print(f"{actions:12} {address}")
-          print("Plan generated successfully. This workflow never runs terraform apply.")
+          print("Read-only plan only; no apply or infrastructure changes.")
           PY
