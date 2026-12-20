@@ -108,8 +108,8 @@ func registerAIPredictionRoutes(api *gin.RouterGroup, db *sqlx.DB) {
 		if len(rows)==0 { c.JSON(http.StatusUnprocessableEntity,gin.H{"error":"insufficient_history","message":"No ingredient usage history is available."}); return }
 		for id,n:=range counts { if n<30 { c.JSON(http.StatusUnprocessableEntity,gin.H{"error":"insufficient_history","message":"At least 30 daily usage observations are required for every selected ingredient.","ingredient_id":id}); return } }
 		client,err:=newAIInferenceClient(); if err!=nil { c.JSON(http.StatusServiceUnavailable,gin.H{"error":"ai_unavailable","message":err.Error()}); return }
-		history:=make([]map[string]any,0,len(rows)); for _,r:=range rows { history=append(history,map[string]any{"date":r.Date,"ingredient":r.Name,"units_used":r.Used,"units_wasted":0}) }
-		result,status,err:=client.post(c.Request.Context(),"/v1/forecast/ingredients",map[string]any{"history":history,"horizon_days":horizon})
+		history:=make([]map[string]any,0,len(rows)); for _,r:=range rows { history=append(history,map[string]any{"date":r.Date,"ingredient":r.Name,"units_used":r.Used}) }
+		result,status,err:=client.post(c.Request.Context(),"/v1/forecast/ingredient-demand",map[string]any{"history":history,"horizon_days":horizon})
 		if err!=nil { aiInferenceError(c,status,err); return }
 		raw,_:=result["forecast"].([]any); grouped:=map[string]gin.H{}; totals:=map[string]float64{}
 		metadata:=map[string]struct{ID,Name,Unit string}{}
