@@ -91,6 +91,12 @@ jobs:
           aws-region: eu-west-3
       - uses: aws-actions/amazon-ecr-login@v2
         id: login-ecr
+      - uses: hashicorp/setup-terraform@v3
+      - name: Ensure ECR repository exists
+        working-directory: infra/terraform/sagemaker
+        run: |
+          terraform init
+          terraform apply -target=aws_ecr_repository.ai_inference -auto-approve
       - name: Build and push immutable inference image
         working-directory: services/ai-inference
         env:
@@ -98,10 +104,8 @@ jobs:
         run: |
           docker build -t $ECR_REGISTRY/ras-ai-inference:${{ github.sha }} .
           docker push $ECR_REGISTRY/ras-ai-inference:${{ github.sha }}
-      - uses: hashicorp/setup-terraform@v3
       - name: Terraform apply SageMaker
         working-directory: infra/terraform/sagemaker
         run: |
-          terraform init
           terraform plan -var="image_tag=${{ github.sha }}" -var="deploy_endpoint=true" -out=tfplan
           terraform apply -auto-approve tfplan
