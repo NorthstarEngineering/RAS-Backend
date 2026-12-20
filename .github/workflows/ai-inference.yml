@@ -96,6 +96,7 @@ jobs:
         working-directory: infra/terraform/sagemaker
         run: |
           terraform init
+          terraform import aws_ecr_repository.ai_inference ras-ai-inference || true
           terraform apply -target=aws_ecr_repository.ai_inference -target=aws_ecr_repository_policy.ai_inference -auto-approve
       - name: Build and push immutable inference image
         working-directory: services/ai-inference
