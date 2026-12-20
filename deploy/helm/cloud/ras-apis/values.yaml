@@ -3,7 +3,7 @@ databaseHost: postgres
 databasePort: 5432
 databaseName: restaurant_db
 imageRegistry: REPLACE_ACCOUNT.dkr.ecr.REPLACE_REGION.amazonaws.com
-imageRepositoryPrefix: ras-kubeadm-draft
+imageRepositoryPrefix: ras-k8s-lab
 imageTag: REPLACE_TAG
 imagePullPolicy: IfNotPresent
 postgresCaSecret: ras-postgres-client-ca
