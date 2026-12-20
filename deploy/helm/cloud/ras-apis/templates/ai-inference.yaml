@@ -1,3 +1,6 @@
+{{- if and .Values.aiInference.enabled (not .Values.aiInference.serviceAccount.roleArn) }}
+{{- fail "aiInference.enabled requires aiInference.serviceAccount.roleArn from the Terraform IRSA output" }}
+{{- end }}
 {{- if .Values.aiInference.enabled }}
 apiVersion: v1
 kind: ServiceAccount
@@ -6,10 +9,10 @@ metadata:
   labels:
     app.kubernetes.io/name: ai-inference
     app.kubernetes.io/part-of: ras-cloud
-  {{- if .Values.aiInference.serviceAccount.roleArn }}
+  {{ if .Values.aiInference.serviceAccount.roleArn }}
   annotations:
     eks.amazonaws.com/role-arn: {{ .Values.aiInference.serviceAccount.roleArn | quote }}
-  {{- end }}
+  {{ end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
