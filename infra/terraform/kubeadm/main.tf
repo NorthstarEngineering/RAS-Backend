@@ -4,7 +4,7 @@ locals {
   ecr_repositories = toset([
     "ras-auth-api", "ras-branch-api", "ras-attendance-api", "ras-central-kitchen-api",
     "ras-menu-api", "ras-sales-api", "ras-cost-api", "ras-transfer-api",
-    "ras-reports-api", "ras-inventory-api", "ras-db-migrations"
+    "ras-reports-api", "ras-inventory-api", "ras-db-migrations", "ras-ai-inference"
   ])
   private_instance_arns = "arn:aws:ec2:${var.aws_region}:*:instance/*"
 }
