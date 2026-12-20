@@ -77,6 +77,7 @@ func main() {
 	api.Use(authn.Middleware(jwtSecret))
 	handler.RegisterRoutes(api)
 	registerAIRoutes(api)
+	registerAIPredictionRoutes(api, db)
 
 	port := getEnv("PORT", "9009")
 	log.Printf("🚀 Reports API listening on :%s", port)

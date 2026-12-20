@@ -78,3 +78,24 @@ def test_staffing_anomaly_contract(monkeypatch):
     assert response.status_code == 200
     assert response.json()["is_anomaly"] is False
     assert "not evidence of misconduct" in response.json()["interpretation"]
+
+
+def test_ingredient_demand_does_not_require_waste_model(monkeypatch):
+    monkeypatch.setattr(main, "load_model", lambda name: IngredientModel())
+    history = []
+    for ingredient in ["Rice", "Salmon"]:
+        for i in range(35):
+            history.append({
+                "date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(),
+                "ingredient": ingredient,
+                "units_used": 3,
+            })
+    response = client.post(
+        "/v1/forecast/ingredient-demand",
+        json={"history": history, "horizon_days": 2},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "experimental"
+    assert len(response.json()["forecast"]) == 4
+    assert all("predicted_units_used" in item for item in response.json()["forecast"])
+    assert all("predicted_units_wasted" not in item for item in response.json()["forecast"])
