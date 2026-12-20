@@ -133,18 +133,20 @@ func registerAIPredictionRoutes(api *gin.RouterGroup, db *sqlx.DB) {
 			WHERE a.status='closed' AND a.check_out_at IS NOT NULL AND ($1='' OR a.branch_id::text=$1)
 			ORDER BY e.id,a.work_date ASC LIMIT 5000`
 		if err:=db.SelectContext(c.Request.Context(),&rows,query,branch); err!=nil {c.JSON(http.StatusInternalServerError,gin.H{"error":"could not load closed attendance history"});return}
-		history:=map[string][]float64{}
+		byEmployee:=map[string][]struct{ Date, Name, Branch string; Hours float64 }{}
+		for _,r:=range rows { byEmployee[r.EmployeeID]=append(byEmployee[r.EmployeeID],struct{ Date, Name, Branch string; Hours float64 }{r.Date,r.EmployeeName,r.BranchName,r.Hours}) }
 		client,err:=newAIInferenceClient(); if err!=nil {c.JSON(http.StatusServiceUnavailable,gin.H{"error":"ai_unavailable","message":err.Error()});return}
-		items:=make([]gin.H,0)
-		for _,r:=range rows {
-			prior:=history[r.EmployeeID]
-			if len(prior)>=2 {
-				result,status,err:=client.post(c.Request.Context(),"/v1/anomalies/staffing",map[string]any{"employee_id":r.EmployeeID,"date":r.Date,"hours_worked":r.Hours,"historical_hours":prior})
-				if err!=nil {aiInferenceError(c,status,err);return}
-				score:=aiFloat(result["anomaly_score"])
-				items=append(items,gin.H{"employee_id":r.EmployeeID,"employee_name":r.EmployeeName,"date":r.Date,"recorded_hours":r.Hours,"expected_hours":medianAI(prior),"anomaly_score":score,"reason":"Statistical deviation in recorded hours; not evidence of misconduct.","branch_name":r.BranchName})
-			}
-			history[r.EmployeeID]=append(prior,r.Hours)
+		items:=make([]gin.H,0,len(byEmployee))
+		for employeeID,records:=range byEmployee {
+			if len(records)<3 {continue}
+			latest:=records[len(records)-1]
+			prior:=make([]float64,0,365)
+			first:=len(records)-365; if first<0 {first=0}
+			for _,record:=range records[first:len(records)-1] {prior=append(prior,record.Hours)}
+			result,status,err:=client.post(c.Request.Context(),"/v1/anomalies/staffing",map[string]any{"employee_id":employeeID,"date":latest.Date,"hours_worked":latest.Hours,"historical_hours":prior})
+			if err!=nil {aiInferenceError(c,status,err);return}
+			score:=aiFloat(result["anomaly_score"])
+			items=append(items,gin.H{"employee_id":employeeID,"employee_name":latest.Name,"date":latest.Date,"recorded_hours":latest.Hours,"expected_hours":medianAI(prior),"anomaly_score":score,"reason":"Statistical deviation in the latest closed attendance record; not evidence of misconduct.","branch_name":latest.Branch})
 		}
 		c.JSON(http.StatusOK,gin.H{"items":items,"is_sample_data":true,"data_source":"public_sample_dataset","branch_id":branch})
 	})
