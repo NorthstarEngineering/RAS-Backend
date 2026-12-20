@@ -1,0 +1,93 @@
+{{- if .Values.aiInference.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ai-inference
+  labels:
+    app.kubernetes.io/name: ai-inference
+    app.kubernetes.io/part-of: ras-cloud
+  {{- if .Values.aiInference.serviceAccount.roleArn }}
+  annotations:
+    eks.amazonaws.com/role-arn: {{ .Values.aiInference.serviceAccount.roleArn | quote }}
+  {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-inference
+  labels:
+    app.kubernetes.io/name: ai-inference
+    app.kubernetes.io/part-of: ras-cloud
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ai-inference
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ai-inference
+        app.kubernetes.io/part-of: ras-cloud
+    spec:
+      serviceAccountName: ai-inference
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ai-inference
+          image: {{ printf "%s/%s/%s:%s" .Values.imageRegistry .Values.imageRepositoryPrefix .Values.aiInference.imageName .Values.imageTag | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.aiInference.port }}
+              protocol: TCP
+          env:
+            - name: AWS_REGION
+              value: {{ .Values.aiInference.s3.region | quote }}
+            - name: RAS_AI_S3_BUCKET
+              value: {{ .Values.aiInference.s3.bucket | quote }}
+            - name: RAS_AI_MODEL_PREFIX
+              value: {{ .Values.aiInference.s3.modelPrefix | quote }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+{{ toYaml .Values.aiInference.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-inference
+  labels:
+    app.kubernetes.io/name: ai-inference
+    app.kubernetes.io/part-of: ras-cloud
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: ai-inference
+  ports:
+    - name: http
+      port: {{ .Values.aiInference.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
