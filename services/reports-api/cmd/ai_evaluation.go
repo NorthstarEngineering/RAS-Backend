@@ -6,9 +6,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// registerAIRoutes exposes only the verified offline evaluation metadata.
-// Forecast endpoints remain unavailable until models are retrained and
-// validated against RAS operational data and an authenticated data adapter exists.
+// registerAIRoutes exposes offline evaluation metadata for the experimental models.
+// Prediction endpoints are registered separately and remain explicitly experimental.
 func registerAIRoutes(api *gin.RouterGroup) {
 	api.GET("/ai/model-evaluation", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
