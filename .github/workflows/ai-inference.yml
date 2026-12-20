@@ -60,6 +60,7 @@ jobs:
           cache-dependency-path: services/reports-api/go.sum
       - name: Go vet and unit tests
         run: |
+          go get github.com/aws/aws-sdk-go-v2/aws github.com/aws/aws-sdk-go-v2/config github.com/aws/aws-sdk-go-v2/service/sagemakerruntime
           go vet ./...
           go test -race ./...
 
