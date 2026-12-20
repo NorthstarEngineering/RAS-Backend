@@ -287,6 +287,8 @@ services:
           secretKeyRef:
             name: ras-cloud-secrets
             key: JWT_SECRET
+      - name: AI_INFERENCE_BASE_URL
+        value: http://ai-inference:8080
   - name: inventory-api
     imageName: ras-inventory-api
     port: 9010
@@ -312,3 +314,22 @@ resources:
   limits:
     cpu: 500m
     memory: 256Mi
+
+
+aiInference:
+  enabled: false
+  imageName: ras-ai-inference
+  port: 8080
+  serviceAccount:
+    roleArn: ""
+  s3:
+    bucket: pochinki-restaurant-109573999710-eu-west-3
+    modelPrefix: ras-ai/outputs/models/
+    region: eu-west-3
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
