@@ -10,7 +10,10 @@ spec:
   ingressClassName: {{ .Values.ingress.ingressClassName | quote }}
   rules:
 {{- range .Values.ingress.hosts }}
-    - host: {{ .host | quote }}
+    -
+{{- if .host }}
+      host: {{ .host | quote }}
+{{- end }}
       http:
         paths:
 {{- range .paths }}

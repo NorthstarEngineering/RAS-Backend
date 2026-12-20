@@ -1,37 +1,36 @@
-# AWS kubeadm deployment drafts — Free Tier review required
+# RAS cloud Helm and Argo CD applications
 
-These are isolated cloud-preparation artifacts. None has been deployed or tested against AWS. Account-specific Free Tier eligibility and remaining aggregate usage have not been verified. See [`docs/aws-kubeadm-cost-gate.md`](../../../docs/aws-kubeadm-cost-gate.md).
+This directory contains the charts and Argo CD child Applications used by the manual kubeadm full-build workflow.
 
-## Cost-bearing and security dependencies
+## Application graph
 
-- kubeadm EC2 control-plane/worker and bastion instances plus EBS are metered and account-specific free capacity is unverified.
-- ECR image storage/transfer, EBS CSI volumes/snapshots, NAT egress, public IPv4, ALB hours/LCUs, cross-AZ and internet transfer can incur charges. NAT and ALB remain disabled in Terraform defaults.
-- This topology needs private-node package/image egress and a public HTTPS application entry point. Verify the account and regional Free Tier offer/allowance for each required path and aggregate usage; nonzero list price alone is not disqualifying.
-- Bastion and Kubernetes nodes must be private. Prefer SSM Session Manager; the Bastion is not the application route. No SSH ingress from `0.0.0.0/0` is configured.
-- Cloud charts reference externally prepared `ras-cloud-secrets`, `ras-postgres-server-tls`, and `ras-postgres-client-ca`; they do not create credentials or certificates. The PostgreSQL chart provides one StatefulSet, a gp3 encrypted/Retain StorageClass and TLS configuration; it depends on the EBS CSI driver, a valid server certificate, correct secret permissions, and a reviewed backup/recovery plan. This PVC consumes EBS capacity, whose Free Tier coverage is not verified for the current account. All database clients use `sslmode=verify-full`, `PGSSLROOTCERT`, and `postgres.ras.svc.cluster.local`; the server certificate SAN must match that FQDN. Missing or mismatched certificate/CA secrets fail closed. The database-jobs chart packages the existing role bootstrap SQL and a Goose migration Job; it deploys only after PostgreSQL is ready. Argo health-aware child waves are configured but have not been runtime tested.
-- API and migration image registry/tag values are configurable placeholders (`imageRegistry`, `imageRepositoryPrefix`, and `imageTag` in `ras-apis`; corresponding values in `database-jobs`). The CI workflow tests and builds all ten APIs plus the Goose image with `push: false`; it does not publish images. Registry publishing requires verified account/region eligibility and remaining aggregate allowance. ECR coverage is not verified for this account, and ECR credential-provider configuration is incomplete. All cloud database clients are configured for `sslmode=verify-full` and a mounted CA file; server SAN/CA correctness still requires runtime verification. The gated Terraform ALB forwards HTTP to the Argo-managed Traefik NodePort; an AWS Load Balancer Controller is not part of this ingress path.
+- PostgreSQL StatefulSet with TLS and local-path persistent volume.
+- Database bootstrap and Goose migration Jobs.
+- Ten Go API deployments and ClusterIP Services.
+- Traefik ingress on HTTP NodePort 30080, reached only through the CloudFront-restricted ALB origin.
+- Prometheus and Grafana with local-path PVCs, blackbox exporter probes, dashboard configuration, and a dedicated existingSecret for the Grafana administrator.
+- Loki single-binary deployment with local-path persistence.
+- Grafana Alloy collector that discovers Kubernetes pods and forwards container logs to Loki.
+- Flutter web frontend served by Nginx on port 8080.
 
-Create `*_DB_PASSWORD` values as high-entropy URL-safe strings (for example, at least 32 random alphanumeric characters) unless URI-escaping is applied. Several current services receive `DATABASE_URL` in URI form, so reserved URI characters in the password must be percent-encoded. Keep all values in the external secret `ras-cloud-secrets`; do not commit or print credentials.
-- The gp3 StorageClass and retained PVC depend on an AWS EBS CSI installation and controller IAM role, neither is implemented or proven for kubeadm. The isolated Terraform intentionally grants no broad EBS CSI policy to all nodes; add a narrowly scoped controller identity after choosing and verifying an IAM integration for kubeadm. Prometheus/Grafana PVCs are 20Gi/5Gi and therefore add metered storage. No AWS cost allowance is claimed.
-- Monitoring chart probes API health endpoints and provisions a dashboard/rule; Go services do not currently expose Prometheus `/metrics` endpoints. Kubernetes/node dashboards require kube-prometheus-stack and node exporter. No monitoring is live.
-- PrometheusRule is wired to an Alertmanager webhook receiver backed by `ras-alertmanager-webhook` Secret. The URL/Secret and egress route are not configured; alert delivery cannot be claimed.
-- The Bastion has no safe database route or usable restricted kubeconfig yet. Direct PostgreSQL Service/Pod IP access from a private Bastion is not guaranteed with the overlay CNI; a verified least-privilege `kubectl port-forward` identity and access path are required. The PostgreSQL NetworkPolicy permits only application and migration/bootstrap pods.
-- PostgreSQL's NetworkPolicy selects only the database pod for ingress and lists the ten API pods plus the two database Jobs on TCP 5432. It defines no egress policy, so cluster DNS and normal outbound behavior are not blocked. Prometheus/blackbox probes target API health endpoints and do not need PostgreSQL access. This was checked in rendered YAML only; Cilium/network policy behavior has not been exercised in a cluster.
+The root Application is applied by Ansible only after the namespace, runtime secrets, PostgreSQL TLS Secrets, ECR credential provider, and local-path StorageClass are prepared. Child Applications are synchronized in waves; the workflow waits for them to report Healthy and Synced.
 
-## Current cloud slice
+## Runtime credentials and image pulls
 
-`ras-apis/` is copied from the existing local API chart and isolated here. It describes ten Go deployments and ClusterIP Services. `postgres/` and `database-jobs/` provide the shared database StatefulSet, role bootstrap and single Goose migration hook. Image registry, repository prefix and tag are chart values. Create all secrets only through a separately reviewed secret-management process. Do not use the charts for production until the TLS secrets/certificate SAN and runtime database verification are tested.
+The deployment workflow builds immutable images tagged with the exact backend commit SHA and pushes them to stack-scoped ECR repositories. Kubelet uses the official ECR credential-provider plugin and EC2 node role to pull images without storing long-lived credentials in Kubernetes.
 
-`ras-apis` defines Kubernetes `Ingress` routes with class `traefik`. The Argo child Application installs Traefik from its pinned upstream Helm chart and exposes only HTTP NodePort `30080`, matching the existing Terraform ALB target group and security-group rules. The Terraform ALB terminates TLS and forwards HTTP to this NodePort; no ingress controller provisions an AWS load balancer. Traefik also routes `/healthz` to its internal ping service so the ALB target group's configured health check can succeed without an API hostname. API hosts are examples and must be replaced with names covered by the existing ALB certificate and DNS. The `api` host routes Auth, Branch and Attendance paths; other services use distinct hostnames to avoid overlapping `/api/v1/inventory` paths in Central Kitchen and Inventory. Flutter Web still needs explicit CORS origins in backend code/configuration.
+The runtime Secret `ras-cloud-secrets` contains database passwords, `JWT_SECRET`, and the guarded CEO bootstrap values. It is created by Ansible from GitHub environment secrets; it is not committed.
 
-The PostgreSQL PVC has `Retain` reclaim policy and a Helm keep annotation, which protects it from routine chart removal but is not a backup. No snapshots or backup service are configured because their cost eligibility is unverified. Before production, choose a backup destination/retention policy within the cost gate, run a backup, and verify a restore. Do not treat retained EBS data as a recovery plan.
+## Public and private access
 
-`argocd/` contains a root Application template and an `applications/` Helm chart that renders child database, migration, API, Prometheus/Grafana, blackbox exporter, and dashboard Applications with pinned chart versions where applicable, private service types, and disabled pruning. The root Application points to the public `NorthstarEngineering/RAS-Backend` repository; no repository credential Secret is needed. Cloud Ansible applies the root Application only behind its false-by-default enable and eligibility flags. `observability/` contains health probes, alert rules, and a Grafana dashboard ConfigMap.
+CloudFront provides the browser-facing HTTPS default domain. Its ALB origin is restricted to CloudFront origin-facing IP ranges. Traefik routes the Flutter app and API prefixes through the same origin, avoiding browser CORS configuration. The ALB origin hop is HTTP; CloudFront viewer traffic is HTTPS.
 
-Alertmanager routes firing alerts to an external webhook URL read from the `webhook_url` key of Secret `ras-alertmanager-webhook` in namespace `monitoring`. Create it through a secret manager before syncing monitoring. The recipient, network egress and delivery are not configured or verified, and the webhook may require paid internet egress.
+Kubernetes API, Argo CD, Grafana, PostgreSQL, and Loki remain private. Do not expose these administration services through public ingress.
 
-## Static validation only
+## Storage and backups
 
-Helm checks are static only: lint and template `postgres`, `database-jobs`, `ras-apis`, `observability`, and the Argo `applications` chart; separately render pinned Traefik chart `42.4.3` with the NodePort and health route values in its Argo Application. Do not run `helm install`, `upgrade`, `sync`, or any AWS command under this task.
+PostgreSQL, Prometheus, Grafana, and Loki use the local-path StorageClass on encrypted EC2 root volumes. PVCs are retained during chart removal, but local-path is not HA storage and node/stack destruction can make data unavailable. The teardown workflow requires explicit confirmation of database data loss. Production durability requires a separate EBS CSI/backup/restore design.
 
-The GitHub workflow under `.github/workflows/aws-cloud-build-manual.yml` runs tests and container builds on pull requests and pushes to `main`, and can be run manually. It has no AWS credentials, ECR publishing, deployment, Argo sync, or repository write permission.
+## Validation boundary
+
+Helm lint/render, Terraform validation, and Ansible syntax-check are static checks. Actual Argo synchronization, persistent volume binding, PostgreSQL migration, all ten API health checks, log ingestion into Loki, frontend access, and CEO login require a successful manual deployment run.

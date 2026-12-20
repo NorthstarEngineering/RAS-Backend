@@ -3,13 +3,11 @@
   hosts: localhost
   gather_facts: false
   vars:
-    cloud_cost_gate_acknowledged: false
     bastion_access_enabled: false
   tasks:
-    - name: Require access opt-in, verified allowance, and target hosts
+    - name: Require explicit access opt-in and target hosts
       ansible.builtin.assert:
         that:
-          - cloud_cost_gate_acknowledged | bool
           - bastion_access_enabled | bool
           - groups.get('control_plane', []) | length == 1
           - groups.get('bastion', []) | length == 1
@@ -17,27 +15,23 @@
           - kube_control_plane_endpoint | length > 0
           - kube_control_plane_endpoint is search(':6443$')
         fail_msg: >-
-          FREE TIER GATE: verify eligibility and remaining aggregate usage.
-          Local flags do not prove eligibility. Require verified Free Tier coverage, one control
-          plane, one Bastion, and the private API endpoint.
+          Explicitly enable Bastion access and provide one control plane, one Bastion, and the private API endpoint.
 
 - name: Create a bounded read-only identity for Bastion port-forwards
   hosts: control_plane
   become: true
   gather_facts: false
   vars:
-    cloud_cost_gate_acknowledged: false
     bastion_access_enabled: false
     kube_control_plane_endpoint: ""
   tasks:
     - name: Recheck explicit opt-in before modifying Kubernetes RBAC
       ansible.builtin.assert:
         that:
-          - cloud_cost_gate_acknowledged | bool
           - bastion_access_enabled | bool
           - kube_control_plane_endpoint | length > 0
           - kube_control_plane_endpoint is search(':6443$')
-        fail_msg: "FREE TIER GATE: verify eligibility and remaining aggregate usage before changing cluster RBAC."
+        fail_msg: "Explicitly enable Bastion access and provide the private control-plane endpoint before changing cluster RBAC."
 
     - name: Confirm GitOps-managed target namespaces already exist
       ansible.builtin.command:
@@ -241,14 +235,12 @@
   become: true
   gather_facts: false
   vars:
-    cloud_cost_gate_acknowledged: false
     bastion_access_enabled: false
     kube_control_plane_endpoint: ""
   tasks:
     - name: Require successful control-plane token creation before writing config
       ansible.builtin.assert:
         that:
-          - cloud_cost_gate_acknowledged | bool
           - bastion_access_enabled | bool
           - groups.get('control_plane', []) | length == 1
           - hostvars[groups['control_plane'][0]].ras_bastion_observer_token_value is defined

@@ -55,30 +55,21 @@ The 100-attempt allowance is an execution budget, not a reason to stop early.
 
 ## 3. Authorization and Cost Restrictions
 
-The project owner authorizes the creation and configuration of isolated resources needed for this project, subject to these restrictions:
+**Owner authorization update — 2026-12-12:** The project owner explicitly confirmed that sufficient verified AWS credits are available for the RAS kubeadm deployment and directed the team to remove Free Tier eligibility validation. This authorization supersedes the earlier Free Tier-only restriction in this file and historical cost-gate reports.
 
-- Do not knowingly incur unauthorized paid usage.
-- Use applicable Free Tier allowances where available.
-- Do not use promotional credits to disguise otherwise paid usage.
-- Do not exceed account-specific quotas.
-- Do not assume that a resource is free based only on its advertised instance type.
-- Do not repeatedly investigate eligibility questions already answered by reliable evidence.
+- Do not run or enforce Free Tier eligibility checks as a prerequisite for the isolated RAS kubeadm deployment.
+- Use the verified AWS credits for the EC2, VPC/NAT, ECR, ALB, CloudFront, EBS, and other resources required by the approved architecture.
+- Do not block implementation because a resource has a nonzero list price or is not Free Tier eligible.
+- Keep all new resources isolated, tagged with the RAS project and deployment session, and managed through the dedicated kubeadm Terraform state.
+- Do not exceed AWS service quotas or create resources outside the approved RAS stack.
+- Be transparent about expected cost-bearing resources. If a proposed change is likely to exceed the verified credits or create additional out-of-pocket usage, stop and obtain owner approval before that additional spend.
+- Do not modify or delete pre-existing AWS resources to make room for the deployment.
 
-Perform only the minimum targeted checks necessary for the next operation.
+Perform only the targeted account, quota, IAM, key-pair, and resource checks needed to execute the next operation. Do not repeat Free Tier investigations.
 
-If an AWS resource is not available under the applicable allowance:
+Preserve PostgreSQL and its existing schema, all ten Go APIs, and the Flutter application. Do not silently replace PostgreSQL with another database engine.
 
-1. Stop attempting to provision that resource.
-2. Find a genuinely free alternative.
-3. Preserve PostgreSQL and the existing database schema.
-4. Preserve all ten Go APIs.
-5. Continue implementation using the alternative.
-
-You may use another suitable hosting provider if it meets the cost restrictions and supports the required application.
-
-Do not silently replace PostgreSQL with another database engine.
-
-Do not let an unresolved AWS eligibility question stop independent development, testing, or investigation of alternative hosting.
+The deployment remains AWS-based. Do not switch hosting providers as a workaround for the superseded Free Tier restriction.
 
 ## 4. Existing Infrastructure Protection
 

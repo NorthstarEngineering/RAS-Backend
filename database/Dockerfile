@@ -5,4 +5,5 @@ RUN apk add --no-cache ca-certificates postgresql-client
 COPY --from=build /go/bin/goose /usr/local/bin/goose
 COPY database/migrations /migrations
 COPY database/bootstrap/roles.sql /database/bootstrap/roles.sql
+COPY database/seeds/dev.sql /database/seeds/dev.sql
 ENTRYPOINT ["goose"]

@@ -1,12 +1,54 @@
+data "aws_caller_identity" "current" {}
+
+data "aws_ec2_managed_prefix_list" "cloudfront_origin_facing" {
+  name = "com.amazonaws.global.cloudfront.origin-facing"
+}
+
+data "aws_ssm_parameter" "ubuntu_2404_ami" {
+  name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
+}
+
 locals {
+  resolved_ami_id = var.ami_id != "" ? var.ami_id : data.aws_ssm_parameter.ubuntu_2404_ami.value
   public_subnets  = { for i, cidr in var.public_subnet_cidrs : tostring(i) => cidr }
   private_subnets = { for i, cidr in var.private_subnet_cidrs : tostring(i) => cidr }
   ecr_repositories = toset([
     "ras-auth-api", "ras-branch-api", "ras-attendance-api", "ras-central-kitchen-api",
     "ras-menu-api", "ras-sales-api", "ras-cost-api", "ras-transfer-api",
-    "ras-reports-api", "ras-inventory-api", "ras-db-migrations"
+    "ras-reports-api", "ras-inventory-api", "ras-db-migrations", "ras-frontend", "ras-frontend"
   ])
   private_instance_arns = "arn:aws:ec2:${var.aws_region}:*:instance/*"
+}
+
+resource "aws_s3_bucket" "ansible_ssm" {
+  bucket        = "ras-kubeadm-ssm-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
+  force_destroy = true
+  tags = {
+    Name              = "ras-kubeadm-ssm-transfer"
+    Project           = "RAS-Kubeadm-Temporary"
+    DeploymentSession = var.deployment_session_id
+    Owner             = var.deployment_owner
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "ansible_ssm" {
+  bucket                  = aws_s3_bucket.ansible_ssm.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "ansible_ssm" {
+  bucket = aws_s3_bucket.ansible_ssm.id
+  rule { object_ownership = "BucketOwnerEnforced" }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "ansible_ssm" {
+  bucket = aws_s3_bucket.ansible_ssm.id
+  rule {
+    apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
+  }
 }
 
 resource "aws_vpc" "cluster" {
@@ -87,7 +129,7 @@ resource "aws_route_table_association" "private" {
 
 resource "aws_security_group" "application_alb" {
   name        = "${var.name_prefix}-alb"
-  description = "Public HTTPS application traffic only. This exposes the app endpoint, never admin endpoints."
+  description = "HTTP origin for the CloudFront HTTPS edge; inbound is restricted to CloudFront origin-facing IP ranges."
   vpc_id      = aws_vpc.cluster.id
   tags        = { Name = "${var.name_prefix}-alb" }
 }
@@ -129,24 +171,14 @@ resource "aws_security_group" "kubernetes_nodes" {
 
 # Separate rule resources prevent dependency cycles between the three security
 # groups while keeping the source group and port boundaries explicit.
-resource "aws_vpc_security_group_ingress_rule" "application_https" {
-  for_each          = toset(var.application_cidr_allowlist)
+resource "aws_vpc_security_group_ingress_rule" "cloudfront_to_alb" {
+  count             = var.enable_application_alb ? 1 : 0
   security_group_id = aws_security_group.application_alb.id
-  cidr_ipv4         = each.value
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  description       = "Allowlisted HTTPS application access"
-}
-
-resource "aws_vpc_security_group_ingress_rule" "application_http_redirect" {
-  for_each          = toset(var.application_cidr_allowlist)
-  security_group_id = aws_security_group.application_alb.id
-  cidr_ipv4         = each.value
+  prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront_origin_facing.id
   ip_protocol       = "tcp"
   from_port         = 80
   to_port           = 80
-  description       = "Allowlisted HTTP redirect to HTTPS"
+  description       = "CloudFront origin-facing edge network to the application ALB"
 }
 
 resource "aws_vpc_security_group_egress_rule" "alb_to_ingress" {
@@ -155,7 +187,7 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_ingress" {
   ip_protocol                  = "tcp"
   from_port                    = 30080
   to_port                      = 30080
-  description                  = "ALB to ingress-nginx HTTP NodePort"
+  description                  = "ALB to Traefik HTTP NodePort"
 }
 
 resource "aws_vpc_security_group_ingress_rule" "nodes_from_alb" {
@@ -164,7 +196,7 @@ resource "aws_vpc_security_group_ingress_rule" "nodes_from_alb" {
   ip_protocol                  = "tcp"
   from_port                    = 30080
   to_port                      = 30080
-  description                  = "Ingress-nginx HTTP NodePort from the ALB only"
+  description                  = "Traefik HTTP NodePort from the ALB only"
 }
 
 resource "aws_vpc_security_group_egress_rule" "bastion_to_nodes_ssh" {
@@ -291,7 +323,8 @@ resource "aws_iam_instance_profile" "bastion" {
 
 resource "aws_instance" "bastion" {
   count                       = var.enable_cluster_compute ? 1 : 0
-  ami                         = var.ami_id
+  ami                         = local.resolved_ami_id
+  key_name                    = var.key_pair_name
   instance_type               = var.instance_types.bastion
   subnet_id                   = aws_subnet.private["0"].id
   vpc_security_group_ids      = [aws_security_group.bastion.id]
@@ -325,7 +358,8 @@ resource "aws_instance" "bastion" {
 
 resource "aws_instance" "control_plane" {
   count                       = var.enable_cluster_compute ? 1 : 0
-  ami                         = var.ami_id
+  ami                         = local.resolved_ami_id
+  key_name                    = var.key_pair_name
   instance_type               = var.instance_types.control_plane
   subnet_id                   = aws_subnet.private["0"].id
   vpc_security_group_ids      = [aws_security_group.kubernetes_nodes.id]
@@ -359,7 +393,8 @@ resource "aws_instance" "control_plane" {
 
 resource "aws_instance" "workers" {
   count                       = var.enable_cluster_compute ? var.worker_count : 0
-  ami                         = var.ami_id
+  ami                         = local.resolved_ami_id
+  key_name                    = var.key_pair_name
   instance_type               = var.instance_types.worker
   subnet_id                   = aws_subnet.private[tostring(count.index % length(var.private_subnet_cidrs))].id
   vpc_security_group_ids      = [aws_security_group.kubernetes_nodes.id]
@@ -398,7 +433,7 @@ resource "aws_lb" "application" {
   load_balancer_type = "application"
   subnets            = [for subnet in aws_subnet.public : subnet.id]
   security_groups    = [aws_security_group.application_alb.id]
-  tags               = { Name = "${var.name_prefix}-app", CostGate = "FREE-TIER-REVIEW-REQUIRED" }
+  tags               = { Name = "${var.name_prefix}-app" }
 }
 
 resource "aws_lb_target_group" "ingress" {
@@ -429,31 +464,91 @@ resource "aws_lb_target_group_attachment" "workers" {
   port             = 30080
 }
 
-resource "aws_lb_listener" "https" {
+resource "aws_lb_listener" "http_forward" {
   count             = var.enable_application_alb ? 1 : 0
   load_balancer_arn = aws_lb.application[0].arn
-  port              = 443
-  protocol          = "HTTPS"
-  certificate_arn   = var.tls_certificate_arn
-  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  port              = 80
+  protocol          = "HTTP"
   default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.ingress[0].arn
   }
 }
 
-resource "aws_lb_listener" "http_redirect" {
-  count             = var.enable_application_alb ? 1 : 0
-  load_balancer_arn = aws_lb.application[0].arn
-  port              = 80
-  protocol          = "HTTP"
-  default_action {
-    type = "redirect"
-    redirect {
-      port        = "443"
-      protocol    = "HTTPS"
-      status_code = "HTTP_301"
+resource "aws_cloudfront_cache_policy" "application_no_cache" {
+  name        = "${var.name_prefix}-application-no-cache"
+  comment     = "Disable caching for the authenticated RAS SPA and API."
+  min_ttl     = 0
+  default_ttl = 0
+  max_ttl     = 0
+  parameters_in_cache_key_and_forwarded_to_origin {
+    cookies_config { cookie_behavior = "none" }
+    headers_config { header_behavior = "none" }
+    query_strings_config { query_string_behavior = "none" }
+  }
+  tags = {
+    Project           = "RAS-Kubeadm-Temporary"
+    DeploymentSession = var.deployment_session_id
+    Owner             = var.deployment_owner
+  }
+}
+
+resource "aws_cloudfront_origin_request_policy" "application_all_viewer_except_host" {
+  name    = "${var.name_prefix}-application-origin-headers"
+  comment = "Forward authorization, cookies, query strings and application headers to Traefik."
+  headers_config {
+    header_behavior = "allExcept"
+    headers { items = ["Host"] }
+  }
+  cookies_config { cookie_behavior = "all" }
+  query_strings_config { query_string_behavior = "all" }
+  tags = {
+    Project           = "RAS-Kubeadm-Temporary"
+    DeploymentSession = var.deployment_session_id
+    Owner             = var.deployment_owner
+  }
+}
+
+resource "aws_cloudfront_distribution" "application" {
+  count               = var.enable_application_alb ? 1 : 0
+  enabled             = true
+  is_ipv6_enabled     = true
+  comment             = "RAS application HTTPS edge distribution"
+  default_root_object = "index.html"
+  price_class         = "PriceClass_100"
+  retain_on_delete    = false
+  http_version        = "http2and3"
+  origin {
+    domain_name = aws_lb.application[0].dns_name
+    origin_id   = "ras-application-alb"
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "http-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
     }
+  }
+  default_cache_behavior {
+    target_origin_id         = "ras-application-alb"
+    viewer_protocol_policy   = "redirect-to-https"
+    allowed_methods          = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods           = ["GET", "HEAD"]
+    compress                 = true
+    cache_policy_id          = aws_cloudfront_cache_policy.application_no_cache.id
+    origin_request_policy_id = aws_cloudfront_origin_request_policy.application_all_viewer_except_host.id
+  }
+  restrictions {
+    geo_restriction { restriction_type = "none" }
+  }
+  viewer_certificate {
+    cloudfront_default_certificate = true
+    minimum_protocol_version        = "TLSv1.2_2021"
+  }
+  depends_on = [aws_lb_listener.http_forward]
+  tags = {
+    Project           = "RAS-Kubeadm-Temporary"
+    DeploymentSession = var.deployment_session_id
+    Owner             = var.deployment_owner
   }
 }
 
@@ -461,9 +556,10 @@ resource "aws_ecr_repository" "service" {
   for_each             = var.enable_ecr ? local.ecr_repositories : toset([])
   name                 = "${var.name_prefix}/${each.value}"
   image_tag_mutability = "IMMUTABLE"
+  force_delete         = true
   image_scanning_configuration { scan_on_push = true }
   encryption_configuration { encryption_type = "AES256" }
-  tags = { Name = each.value, CostGate = "FREE-TIER-REVIEW-REQUIRED" }
+  tags = { Name = each.value }
 }
 
 resource "aws_ecr_lifecycle_policy" "service" {
@@ -488,8 +584,9 @@ resource "aws_ecr_lifecycle_policy" "service" {
 }
 
 resource "aws_iam_role" "github_publish" {
-  count = var.enable_ecr ? 1 : 0
-  name  = "${var.name_prefix}-github-publish"
+  count                = var.enable_ecr ? 1 : 0
+  name                 = "${var.name_prefix}-github-publish"
+  max_session_duration = 14400
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -497,8 +594,10 @@ resource "aws_iam_role" "github_publish" {
       Principal = { Federated = var.github_oidc_provider_arn }
       Action    = "sts:AssumeRoleWithWebIdentity"
       Condition = {
-        StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
-        StringLike   = { "token.actions.githubusercontent.com:sub" = "repo:${var.github_repository}:ref:refs/heads/main" }
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:NorthstarEngineering@341364035/RAS-Backend@1414575415:environment:development-publish"
+        }
       }
     }]
   })

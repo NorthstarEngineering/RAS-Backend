@@ -1,15 +1,27 @@
-# Argo CD cloud preparation — Free Tier review required
+# Argo CD cloud deployment
 
-Argo CD must remain ClusterIP only. The example values disable ingress. Access is intended through a bastion-mediated SSM tunnel after restricted kubeconfig/RBAC is designed and tested. No public Argo CD endpoint is defined.
+Argo CD is installed by `ansible/cloud/site.yml` using the pinned community chart version 10.20.6 and Argo CD image tag v3.6.6. The CLI is pinned to v3.6.6. Argo CD runs only with private ClusterIP services; no public Argo CD ingress or ALB route is configured.
 
-The `application.yaml` is a root Application template with a placeholder private Git repository URL. It points to the `applications/` Helm chart, which renders child Applications using one configurable private repository URL and revision. Automated sync is enabled, but prune is disabled. The external Git repository must be registered in Argo CD before root sync.
+## GitOps source
 
-The root and child Applications use the public `https://github.com/NorthstarEngineering/RAS-Backend.git` repository and need no Git credential Secret. For a private fork, the cloud playbook can optionally validate an externally managed `argocd/ras-gitops-repository` Secret with `type: git`, matching HTTPS URL, and label `argocd.argoproj.io/secret-type: repository`; never commit credentials or pass tokens in command-line arguments. The cloud Ansible bootstrap is opt-in through `argocd_bootstrap_enabled` after the cluster and Free Tier eligibility are verified. No repository application has been deployed.
+The root Application is `application.yaml` and points to the public `NorthstarEngineering/RAS-Backend` repository at `main`, under `deploy/helm/cloud/argocd/applications`. No Git credential Secret is needed for this public source repository. The chart values keep admin endpoints private and enable health-aware Application status for app-of-apps sync waves.
 
-The application-chart registry/tag values remain placeholders. The CI workflow tests and builds images but deliberately does not publish or deploy. ECR publishing and Argo synchronization require verified account/region Free Tier eligibility and remaining aggregate allowance. The configured source repository is public, so no repository credential Secret is required.
+## Application set
 
-`argocd/application.yaml` is the root App-of-Apps template. It synchronizes child Applications in `applications/` for PostgreSQL, database jobs, APIs, Prometheus/Grafana, blackbox exporter, and RAS health dashboard. Child waves order these resources; custom Application health reporting makes the ordering health-aware, but Argo runtime behavior has not been tested. Private Git repository credentials must be installed through a separately reviewed secret-management path; no source URL or repository credentials are supplied.
+The root chart creates child Applications for:
+- Traefik ingress.
+- PostgreSQL and database migration Jobs.
+- Ten Go APIs.
+- Prometheus/Grafana and observability configuration.
+- Loki and Grafana Alloy.
+- Flutter web frontend.
 
-The monitoring Application sends Prometheus alerts to an externally provisioned `ras-alertmanager-webhook` Secret (key `webhook_url`) mounted into Alertmanager. Create this Secret in `monitoring` through an approved secret manager before syncing the monitoring Application. Missing secret or outbound webhook connectivity blocks alert delivery; the receiver endpoint and egress cost are unverified.
+The deployment workflow waits for the required child Applications to report Healthy and Synced.
 
-The Argo CD Helm values restore health assessment for `argoproj.io/Application` resources. This is required for the root App-of-Apps sync waves to wait for each child Application's reported health before moving to a later wave. Database bootstrap resources use PreSync waves so the bootstrap ConfigMap is available before role creation, and role creation completes before Goose migrations. This ordering is verified from rendered manifests only; it still requires runtime verification with the selected Argo CD version.
+## Access
+
+Use the SSM tunnel and the local `depi-task.pem` procedure documented in [KUBEADM_TERMINAL_ACCESS.md](../../../docs/deployment/KUBEADM_TERMINAL_ACCESS.md). Do not expose Argo CD, Kubernetes API, Grafana, or PostgreSQL publicly.
+
+## Credentials
+
+The public Git repository requires no credentials. Runtime database/JWT/CEO secrets are provisioned separately by Ansible from GitHub environment secrets; do not put credentials in Argo CD values or Git.

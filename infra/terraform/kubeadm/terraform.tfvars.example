@@ -1,22 +1,21 @@
-# Free Tier gate: verify account/region eligibility and remaining aggregate usage before provisioning.
-# This file is a template only. Never add credentials, state, or actual unreviewed values.
-# Keep false unless account/region eligibility and aggregate Free Tier allowance are verified for every planned resource.
-free_tier_allowance_verified = false
+# Existing EC2 key pair. The PEM stays on the laptop:
+# C:\Users\myfin\.ssh\depi-task.pem
+key_pair_name = "depi-task"
 
-# Replace the sample ID for every temporary deployment; preserve it in the deployment inventory.
-deployment_session_id = "ras-kubeadm-20261207-run-01"
+deployment_session_id = "ras-kubeadm-20261212-run-01"
 deployment_owner      = "NorthstarEngineering"
+aws_region            = "eu-west-3"
 
-aws_region = "eu-west-3"
-# Keep all metered infrastructure and optional role/policy resources disabled.
-enable_cluster_compute         = false
-enable_nat_gateway             = false
-enable_application_alb         = false
-enable_ecr                     = false
-enable_ebs_csi_irsa             = false
+# Private cluster. No domain or ACM certificate has been supplied, so public ALB is off.
+enable_cluster_compute         = true
+enable_nat_gateway             = true
+enable_application_alb         = true
+enable_ecr                     = true
+enable_ebs_csi_irsa            = false
 enable_bastion_operator_policy = false
 
-ami_id     = "ami-REPLACE_AFTER_REGION_REVIEW"
+# Optional: leave empty to resolve the official Ubuntu 24.04 AMI from AWS SSM.
+ami_id = ""
 
 instance_types = {
   bastion       = "t3.small"
@@ -24,12 +23,10 @@ instance_types = {
   worker        = "t3.large"
 }
 
-worker_count            = 2
-root_volume_gib         = 30
-application_cidr_allowlist = ["REPLACE_WITH_APPROVED_CLIENT_CIDR/32"]
-tls_certificate_arn        = "arn:aws:acm:eu-west-3:000000000000:certificate/REPLACE"
-github_oidc_provider_arn   = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
-github_repository          = "OWNER/REPOSITORY"
+worker_count               = 2
+root_volume_gib            = 80
+# No custom ACM certificate is needed; CloudFront provides the public HTTPS endpoint.
 
-# Confirm both AZs and all selected instance/AMI SKUs in eu-west-3 before future review.
-availability_zones = ["eu-west-3a", "eu-west-3b"]
+github_oidc_provider_arn = "arn:aws:iam::109573999710:oidc-provider/token.actions.githubusercontent.com"
+github_repository        = "NorthstarEngineering/RAS-Backend"
+availability_zones       = ["eu-west-3a", "eu-west-3b"]

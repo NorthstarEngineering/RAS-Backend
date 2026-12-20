@@ -1,0 +1,15 @@
+imageRegistry: REPLACE_ACCOUNT.dkr.ecr.eu-west-3.amazonaws.com
+imageRepositoryPrefix: ras-kubeadm-draft
+imageName: ras-frontend
+imageTag: REPLACE_TAG
+imagePullPolicy: IfNotPresent
+replicas: 2
+service:
+  port: 80
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

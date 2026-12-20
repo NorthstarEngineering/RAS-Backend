@@ -41,12 +41,12 @@ func run() error {
 	}
 	defer db.Close()
 	authModule := auth.NewModule(auth.ModuleDeps{DB: db, Branches: branchChecker{db: db}, Config: authCfg})
-	if strings.EqualFold(os.Getenv("APP_ENV"), "development") {
+	if strings.EqualFold(os.Getenv("APP_ENV"), "development") || strings.EqualFold(strings.TrimSpace(os.Getenv("SEED_CEO_ENABLED")), "true") {
 		seedCtx, cancel := context.WithTimeout(startupCtx, 15*time.Second)
 		err = authModule.Service.SeedCEO(seedCtx, os.Getenv("SEED_CEO_NAME"), os.Getenv("SEED_CEO_EMAIL"), os.Getenv("SEED_CEO_PASSWORD"))
 		cancel()
 		if err != nil {
-			return fmt.Errorf("development CEO bootstrap failed; verify explicit seed credentials")
+			return fmt.Errorf("CEO bootstrap failed; verify explicit seed credentials and database readiness")
 		}
 	}
 
