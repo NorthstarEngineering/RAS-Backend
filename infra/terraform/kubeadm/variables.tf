@@ -192,3 +192,26 @@ variable "kubernetes_version" {
   type        = string
   default     = "v1.37"
 }
+
+
+variable "enable_ai_inference_irsa" {
+  description = "Create a dedicated IRSA role for the AI inference pod. Requires the existing kubeadm OIDC provider and IRSA webhook; disabled by default."
+  type        = bool
+  default     = false
+  validation {
+    condition     = !var.enable_ai_inference_irsa || (length(var.ebs_csi_oidc_provider_arn) > 0 && startswith(var.ebs_csi_oidc_issuer_url, "https://"))
+    error_message = "AI inference IRSA requires the existing kubeadm OIDC provider ARN and public HTTPS service-account issuer URL."
+  }
+}
+
+variable "ai_inference_s3_bucket" {
+  description = "S3 bucket containing the trained RAS AI model artifacts."
+  type        = string
+  default     = "pochinki-restaurant-109573999710-eu-west-3"
+}
+
+variable "ai_inference_model_prefix" {
+  description = "S3 key prefix containing AI model artifacts; access is restricted to this prefix."
+  type        = string
+  default     = "ras-ai/outputs/models/"
+}
