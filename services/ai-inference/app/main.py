@@ -135,6 +135,41 @@ def forecast_sales(request: SalesRequest):
         raise HTTPException(503, f"Sales model unavailable: {type(exc).__name__}") from exc
 
 
+@app.post("/v1/forecast/ingredient-demand")
+def forecast_ingredient_demand(request: IngredientRequest):
+    """Demand-only inference; does not fabricate waste observations or load the waste model."""
+    try:
+        demand = load_model("ingredient_demand")
+        history = pd.DataFrame([p.model_dump() for p in request.history])
+        history["date"] = pd.to_datetime(history["date"])
+        ingredients = sorted(history["ingredient"].dropna().unique().tolist())
+        feature_names = list(getattr(demand, "feature_names_in_", []))
+        if not feature_names:
+            raise ValueError("Model feature_names_in_ metadata is missing")
+        output = []
+        for _ in range(request.horizon_days):
+            next_day = history["date"].max() + pd.Timedelta(days=1)
+            additions = []
+            for ingredient in ingredients:
+                features = ingredient_features(history, next_day, ingredient, "units_used", feature_names)
+                used = max(0.0, float(demand.predict(features)[0]))
+                output.append({
+                    "date": next_day.date().isoformat(),
+                    "ingredient": ingredient,
+                    "predicted_units_used": round(used, 3),
+                })
+                additions.append({
+                    "date": next_day, "ingredient": ingredient,
+                    "units_used": used, "units_wasted": 0.0,
+                })
+            history = pd.concat([history, pd.DataFrame(additions)], ignore_index=True)
+        return {"status": "experimental", "source": "public_sample_dataset", "forecast": output}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, f"Ingredient demand model unavailable: {type(exc).__name__}") from exc
+
+
 @app.post("/v1/forecast/ingredients")
 def forecast_ingredients(request: IngredientRequest):
     try:
