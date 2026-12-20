@@ -89,8 +89,6 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
           aws-region: eu-west-3
-      - uses: aws-actions/amazon-ecr-login@v2
-        id: login-ecr
       - uses: hashicorp/setup-terraform@v3
       - name: Ensure ECR repository exists
         working-directory: infra/terraform/sagemaker
