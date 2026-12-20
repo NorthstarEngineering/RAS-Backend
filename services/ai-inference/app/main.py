@@ -1,20 +1,26 @@
 from __future__ import annotations
 
+import logging
 import os
 from datetime import date
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import boto3
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+logger = logging.getLogger("ras-ai-inference")
 
 BUCKET = os.getenv("RAS_AI_S3_BUCKET", "pochinki-restaurant-109573999710-eu-west-3")
 MODEL_PREFIX = os.getenv("RAS_AI_MODEL_PREFIX", "ras-ai/outputs/models/")
 AWS_REGION = os.getenv("AWS_REGION", "eu-west-3")
+SAGEMAKER_MODEL_DIR = Path(os.getenv("SM_MODEL_DIR", "/opt/ml/model"))
 MODEL_FILES = {
     "sales_forecasting": "sales_forecasting.joblib",
     "ingredient_demand": "ingredient_demand.joblib",
@@ -33,6 +39,11 @@ app = FastAPI(
 def load_model(name: str) -> Any:
     if name not in MODEL_FILES:
         raise KeyError(name)
+    local_path = SAGEMAKER_MODEL_DIR / MODEL_FILES[name]
+    if local_path.is_file():
+        logger.info("Loading model %s from local SageMaker dir %s", name, local_path)
+        return joblib.load(local_path)
+    logger.info("Loading model %s from s3://%s/%s%s", name, BUCKET, MODEL_PREFIX, MODEL_FILES[name])
     s3 = boto3.client("s3", region_name=AWS_REGION)
     obj = s3.get_object(Bucket=BUCKET, Key=MODEL_PREFIX + MODEL_FILES[name])
     return joblib.load(obj["Body"].read())
@@ -104,6 +115,35 @@ def ingredient_features(history, target_day, ingredient, target, feature_names):
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "ras-ai-inference"}
+
+
+@app.get("/ping")
+def ping():
+    """SageMaker health check endpoint."""
+    return {"status": "ok"}
+
+
+@app.post("/invocations")
+async def invocations(request: Request):
+    """SageMaker inference endpoint routing to the appropriate model handler."""
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise HTTPException(422, "Invalid JSON payload") from exc
+
+    if not isinstance(body, dict):
+        raise HTTPException(422, "Payload must be a JSON object")
+
+    route = body.get("route")
+    payload = body.get("payload", body)
+
+    if route == "/v1/forecast/sales":
+        return forecast_sales(SalesRequest.model_validate(payload))
+    if route == "/v1/forecast/ingredients":
+        return forecast_ingredients(IngredientRequest.model_validate(payload))
+    if route == "/v1/anomalies/staffing":
+        return staffing_anomaly(StaffingRequest.model_validate(payload))
+    raise HTTPException(422, f"Unsupported SageMaker inference route: {route}")
 
 
 @app.get("/v1/models/status")

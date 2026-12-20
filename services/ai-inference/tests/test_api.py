@@ -99,3 +99,58 @@ def test_ingredient_demand_does_not_require_waste_model(monkeypatch):
     assert len(response.json()["forecast"]) == 4
     assert all("predicted_units_used" in item for item in response.json()["forecast"])
     assert all("predicted_units_wasted" not in item for item in response.json()["forecast"])
+
+
+def test_sagemaker_ping():
+    response = client.get("/ping")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_sagemaker_invocations_sales(monkeypatch):
+    monkeypatch.setattr(main, "load_model", lambda _: SalesModel())
+    history = [
+        {"date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(), "daily_revenue": 80 + i}
+        for i in range(35)
+    ]
+    response = client.post("/invocations", json={
+        "route": "/v1/forecast/sales",
+        "payload": {"history": history, "horizon_days": 2},
+    })
+    assert response.status_code == 200
+    assert len(response.json()["forecast"]) == 2
+
+
+def test_sagemaker_invocations_ingredients(monkeypatch):
+    monkeypatch.setattr(main, "load_model", lambda _: IngredientModel())
+    history = []
+    for ingredient in ["Rice", "Salmon"]:
+        for i in range(35):
+            history.append({
+                "date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(),
+                "ingredient": ingredient, "units_used": 3, "units_wasted": 1,
+            })
+    response = client.post("/invocations", json={
+        "route": "/v1/forecast/ingredients",
+        "payload": {"history": history, "horizon_days": 1},
+    })
+    assert response.status_code == 200
+    assert len(response.json()["forecast"]) == 2
+
+
+def test_sagemaker_invocations_staffing(monkeypatch):
+    monkeypatch.setattr(main, "load_model", lambda _: StaffingModel())
+    response = client.post("/invocations", json={
+        "route": "/v1/anomalies/staffing",
+        "payload": {
+            "employee_id": "sample-employee", "date": "2025-12-31",
+            "hours_worked": 8, "historical_hours": [7, 8, 8, 9],
+        },
+    })
+    assert response.status_code == 200
+    assert response.json()["is_anomaly"] is False
+
+
+def test_sagemaker_invocations_invalid_route():
+    response = client.post("/invocations", json={"route": "/v1/unknown", "payload": {}})
+    assert response.status_code == 422
