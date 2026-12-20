@@ -53,3 +53,13 @@ Model evaluation retains `overall_status` and `models`, including model_name, st
 ## Deployment boundary
 
 The Go API needs a private base URL for the inference service and bounded HTTP timeouts. The inference container needs read-only access to the four model objects in S3 using its runtime identity. Do not put AWS credentials in source, images, or mobile configuration. Keep inference service networking private.
+
+## Repository deployment audit (source inspection)
+
+The existing `.github/workflows/ai-inference.yml` runs Python contract tests and compilation; it does not build/publish an inference image or deploy the service.
+
+The checked-in local Ansible deployment list includes ten Go APIs and the database migration image, but does not include `services/ai-inference`. The inspected AWS development deployment image list and SSM deployment loop likewise include `ras-reports-api` but do not include an AI inference image/service. Therefore a Go-to-inference runtime URL and private service target are not established by these deployment scripts.
+
+The AWS development deployment currently checks Reports API health, but no AI inference health endpoint is part of that deployment sequence. The AI inference Dockerfile exposes port 8080, while its service has only been verified as source code in this audit.
+
+These are source-level findings only. They do not prove whether a manually provisioned inference service or model objects exist in AWS. Confirm live resources and S3 objects with authorized AWS access before claiming deployment readiness.
