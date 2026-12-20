@@ -84,7 +84,7 @@ func registerAIPredictionRoutes(api *gin.RouterGroup, db *sqlx.DB) {
 			p, _ := item.(map[string]any); predicted := aiFloat(p["predicted_revenue"]); total += predicted
 			points = append(points,gin.H{"date":p["date"],"actual":nil,"predicted":predicted})
 		}
-		c.JSON(http.StatusOK,gin.H{"horizon_days":horizon,"points":points,"total_predicted_revenue":total,"average_daily_predicted":total/float64(maxInt(horizon,1)),"total_actual_revenue":nil,"is_sample_data":true,"data_source":"public_sample_dataset","branch_id":branch})
+		c.JSON(http.StatusOK,gin.H{"horizon_days":horizon,"points":points,"total_predicted_revenue":total,"average_daily_predicted":total/float64(maxInt(horizon,1)),"total_actual_revenue":nil,"is_sample_data":false,"data_source":"RAS operational database","model_training_dataset":"Public Sushi Data Analytics sample dataset","branch_id":branch})
 	})
 
 	api.GET("/ai/ingredient-demand", func(c *gin.Context) {
@@ -111,12 +111,12 @@ func registerAIPredictionRoutes(api *gin.RouterGroup, db *sqlx.DB) {
 		history:=make([]map[string]any,0,len(rows)); for _,r:=range rows { history=append(history,map[string]any{"date":r.Date,"ingredient":r.Name,"units_used":r.Used}) }
 		result,status,err:=client.post(c.Request.Context(),"/v1/forecast/ingredient-demand",map[string]any{"history":history,"horizon_days":horizon})
 		if err!=nil { aiInferenceError(c,status,err); return }
-		raw,_:=result["forecast"].([]any); grouped:=map[string]gin.H{}; totals:=map[string]float64{}
+		raw,_:=result["forecast"].([]any); grouped:=map[string]gin.H{}; totals:=map[string]float64{}; historical:=map[string]float64{}; series:=map[string][]gin.H{}
 		metadata:=map[string]struct{ID,Name,Unit string}{}
-		for _,r:=range rows { metadata[r.Name]=struct{ID,Name,Unit string}{r.ID,r.Name,r.Unit} }
-		for _,item:=range raw { p,_:=item.(map[string]any); name,_:=p["ingredient"].(string); m,exists:=metadata[name]; if !exists {continue}; v:=aiFloat(p["predicted_units_used"]); totals[m.ID]+=v; grouped[m.ID]=gin.H{"ingredient_id":m.ID,"ingredient_name":m.Name,"unit":m.Unit,"predicted_quantity":totals[m.ID],"historical_quantity":0,"series":[]any{}} }
+		for _,r:=range rows { metadata[r.Name]=struct{ID,Name,Unit string}{r.ID,r.Name,r.Unit}; historical[r.ID]+=r.Used }
+		for _,item:=range raw { p,_:=item.(map[string]any); name,_:=p["ingredient"].(string); m,exists:=metadata[name]; if !exists {continue}; v:=aiFloat(p["predicted_units_used"]); totals[m.ID]+=v; series[m.ID]=append(series[m.ID],gin.H{"date":p["date"],"actual":nil,"predicted":v}); grouped[m.ID]=gin.H{"ingredient_id":m.ID,"ingredient_name":m.Name,"unit":m.Unit,"predicted_quantity":totals[m.ID],"historical_quantity":historical[m.ID],"series":series[m.ID]} }
 		items:=make([]gin.H,0,len(grouped)); for _,v:=range grouped {items=append(items,v)}
-		c.JSON(http.StatusOK,gin.H{"horizon_days":horizon,"items":items,"is_sample_data":true,"data_source":"public_sample_dataset","branch_id":branch})
+		c.JSON(http.StatusOK,gin.H{"horizon_days":horizon,"items":items,"is_sample_data":false,"data_source":"RAS operational database","model_training_dataset":"Public Sushi Data Analytics sample dataset","branch_id":branch})
 	})
 
 	api.GET("/ai/inventory-waste", func(c *gin.Context) {
