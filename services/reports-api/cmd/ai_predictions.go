@@ -13,28 +13,101 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/sagemakerruntime"
 	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 )
 
+type sageMakerInvoker interface {
+	InvokeEndpoint(ctx context.Context, params *sagemakerruntime.InvokeEndpointInput, optFns ...func(*sagemakerruntime.Options)) (*sagemakerruntime.InvokeEndpointOutput, error)
+}
+
 type aiInferenceClient struct {
-	baseURL string
-	client  *http.Client
+	baseURL         string
+	client          *http.Client
+	sagemaker       sageMakerInvoker
+	endpointByRoute map[string]string
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func newAIInferenceClient() (*aiInferenceClient, error) {
+	defaultEndpoint := strings.TrimSpace(getEnv("SAGEMAKER_ENDPOINT_NAME", ""))
+	endpointByRoute := map[string]string{
+		"/v1/forecast/sales":             firstNonEmpty(getEnv("SAGEMAKER_SALES_ENDPOINT", ""), defaultEndpoint),
+		"/v1/forecast/ingredient-demand": firstNonEmpty(getEnv("SAGEMAKER_INGREDIENT_ENDPOINT", ""), defaultEndpoint),
+		"/v1/forecast/ingredients":       firstNonEmpty(getEnv("SAGEMAKER_INGREDIENT_ENDPOINT", ""), getEnv("SAGEMAKER_WASTE_ENDPOINT", ""), defaultEndpoint),
+		"/v1/anomalies/staffing":         firstNonEmpty(getEnv("SAGEMAKER_STAFFING_ENDPOINT", ""), defaultEndpoint),
+	}
+
+	var smClient sageMakerInvoker
+	hasEndpoint := defaultEndpoint != ""
+	for _, ep := range endpointByRoute {
+		if ep != "" {
+			hasEndpoint = true
+			break
+		}
+	}
+	if hasEndpoint {
+		region := firstNonEmpty(getEnv("AWS_REGION", ""), "eu-west-3")
+		if cfg, err := awsconfig.LoadDefaultConfig(context.Background(), awsconfig.WithRegion(region)); err == nil {
+			smClient = sagemakerruntime.NewFromConfig(cfg)
+		}
+	}
+
 	base := strings.TrimRight(strings.TrimSpace(getEnv("AI_INFERENCE_BASE_URL", "")), "/")
-	if base == "" {
+	if base == "" && smClient == nil {
 		return nil, errors.New("AI inference service is not configured")
 	}
-	parsed, err := url.Parse(base)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return nil, errors.New("AI inference service URL is invalid")
+	if base != "" {
+		parsed, err := url.Parse(base)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			return nil, errors.New("AI inference service URL is invalid")
+		}
 	}
-	return &aiInferenceClient{baseURL: base, client: &http.Client{Timeout: 20 * time.Second}}, nil
+	return &aiInferenceClient{
+		baseURL:         base,
+		client:          &http.Client{Timeout: 20 * time.Second},
+		sagemaker:       smClient,
+		endpointByRoute: endpointByRoute,
+	}, nil
 }
 
 func (c *aiInferenceClient) post(ctx context.Context, path string, payload any) (map[string]any, int, error) {
+	if endpoint := c.endpointByRoute[path]; endpoint != "" && c.sagemaker != nil {
+		envelope, err := json.Marshal(map[string]any{
+			"route":   path,
+			"payload": payload,
+		})
+		if err != nil {
+			return nil, 0, err
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		out, err := c.sagemaker.InvokeEndpoint(callCtx, &sagemakerruntime.InvokeEndpointInput{
+			EndpointName: aws.String(endpoint),
+			ContentType:  aws.String("application/json"),
+			Accept:       aws.String("application/json"),
+			Body:         envelope,
+		})
+		if err != nil {
+			return nil, http.StatusServiceUnavailable, err
+		}
+		var result map[string]any
+		if err := json.Unmarshal(out.Body, &result); err != nil {
+			return nil, http.StatusServiceUnavailable, err
+		}
+		return result, http.StatusOK, nil
+	}
 	body, err := json.Marshal(payload)
 	if err != nil { return nil, 0, err }
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
