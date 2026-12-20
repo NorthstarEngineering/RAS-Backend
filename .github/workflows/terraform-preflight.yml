@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          terraform init -input=false -reconfigure -lockfile=readonly \
+          terraform init -input=false -reconfigure \
             -backend-config="bucket=ras-backend-tfstate-109573999710-$AWS_REGION" \
             -backend-config="key=ras-backend/dev/terraform.tfstate" \
             -backend-config="region=$AWS_REGION" \
