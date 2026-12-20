@@ -287,8 +287,6 @@ services:
           secretKeyRef:
             name: ras-cloud-secrets
             key: JWT_SECRET
-      - name: AI_INFERENCE_BASE_URL
-        value: http://ai-inference:8080
   - name: inventory-api
     imageName: ras-inventory-api
     port: 9010
