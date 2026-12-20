@@ -131,17 +131,20 @@ func registerAIPredictionRoutes(api *gin.RouterGroup, db *sqlx.DB) {
 			EXTRACT(EPOCH FROM (a.check_out_at-a.check_in_at))/3600.0 AS hours_worked
 			FROM attendance_records a JOIN employees e ON e.id=a.employee_id JOIN branches b ON b.id=a.branch_id
 			WHERE a.status='closed' AND a.check_out_at IS NOT NULL AND ($1='' OR a.branch_id::text=$1)
-			ORDER BY e.id,a.work_date DESC LIMIT 5000`
+			ORDER BY e.id,a.work_date ASC LIMIT 5000`
 		if err:=db.SelectContext(c.Request.Context(),&rows,query,branch); err!=nil {c.JSON(http.StatusInternalServerError,gin.H{"error":"could not load closed attendance history"});return}
-		history:=map[string][]float64{}; for _,r:=range rows {history[r.EmployeeID]=append(history[r.EmployeeID],r.Hours)}
+		history:=map[string][]float64{}
 		client,err:=newAIInferenceClient(); if err!=nil {c.JSON(http.StatusServiceUnavailable,gin.H{"error":"ai_unavailable","message":err.Error()});return}
 		items:=make([]gin.H,0)
 		for _,r:=range rows {
-			h:=history[r.EmployeeID]; if len(h)<3 {continue}
-			result,status,err:=client.post(c.Request.Context(),"/v1/anomalies/staffing",map[string]any{"employee_id":r.EmployeeID,"date":r.Date,"hours_worked":r.Hours,"historical_hours":h[1:]})
-			if err!=nil {aiInferenceError(c,status,err);return}
-			score:=aiFloat(result["anomaly_score"])
-			items=append(items,gin.H{"employee_id":r.EmployeeID,"employee_name":r.EmployeeName,"date":r.Date,"recorded_hours":r.Hours,"expected_hours":medianAI(h),"anomaly_score":score,"reason":"Statistical deviation in recorded hours; not evidence of misconduct.","branch_name":r.BranchName})
+			prior:=history[r.EmployeeID]
+			if len(prior)>=2 {
+				result,status,err:=client.post(c.Request.Context(),"/v1/anomalies/staffing",map[string]any{"employee_id":r.EmployeeID,"date":r.Date,"hours_worked":r.Hours,"historical_hours":prior})
+				if err!=nil {aiInferenceError(c,status,err);return}
+				score:=aiFloat(result["anomaly_score"])
+				items=append(items,gin.H{"employee_id":r.EmployeeID,"employee_name":r.EmployeeName,"date":r.Date,"recorded_hours":r.Hours,"expected_hours":medianAI(prior),"anomaly_score":score,"reason":"Statistical deviation in recorded hours; not evidence of misconduct.","branch_name":r.BranchName})
+			}
+			history[r.EmployeeID]=append(prior,r.Hours)
 		}
 		c.JSON(http.StatusOK,gin.H{"items":items,"is_sample_data":true,"data_source":"public_sample_dataset","branch_id":branch})
 	})
