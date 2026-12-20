@@ -17,31 +17,6 @@ resource "aws_ecr_repository" "ai_inference" {
   tags = local.common_tags
 }
 
-resource "aws_ecr_repository_policy" "ai_inference" {
-  repository = aws_ecr_repository.ai_inference.name
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid    = "AllowGitHubTerraformRolePushPull"
-        Effect = "Allow"
-        Principal = {
-          AWS = "arn:aws:iam::109573999710:role/ras-backend-dev-github-terraform"
-        }
-        Action = [
-          "ecr:BatchCheckLayerAvailability",
-          "ecr:BatchGetImage",
-          "ecr:CompleteLayerUpload",
-          "ecr:GetDownloadUrlForLayer",
-          "ecr:InitiateLayerUpload",
-          "ecr:PutImage",
-          "ecr:UploadLayerPart"
-        ]
-      }
-    ]
-  })
-}
-
 data "aws_iam_policy_document" "sagemaker_assume_role" {
   statement {
     effect  = "Allow"

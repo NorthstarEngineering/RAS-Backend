@@ -97,7 +97,14 @@ jobs:
         run: |
           terraform init
           terraform import aws_ecr_repository.ai_inference ras-ai-inference || true
-          terraform apply -target=aws_ecr_repository.ai_inference -target=aws_ecr_repository_policy.ai_inference -auto-approve
+          terraform apply -target=aws_ecr_repository.ai_inference -auto-approve
+      - name: Configure AWS credentials for ECR push
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::109573999710:role/ras-backend-dev-github-ecr-publish
+          aws-region: eu-west-3
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: login-ecr
       - name: Build and push immutable inference image
         working-directory: services/ai-inference
         env:
@@ -105,6 +112,11 @@ jobs:
         run: |
           docker build -t $ECR_REGISTRY/ras-ai-inference:${{ github.sha }} .
           docker push $ECR_REGISTRY/ras-ai-inference:${{ github.sha }}
+      - name: Configure AWS credentials for Terraform
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
+          aws-region: eu-west-3
       - name: Terraform apply SageMaker
         working-directory: infra/terraform/sagemaker
         run: |
