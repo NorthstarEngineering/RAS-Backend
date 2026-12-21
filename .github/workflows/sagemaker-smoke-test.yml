@@ -1,0 +1,61 @@
+name: SageMaker endpoint smoke test
+
+on:
+  push:
+    branches: [codex/ai-integration-readiness]
+    paths:
+      - ".github/workflows/sagemaker-smoke-test.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  invoke-endpoint:
+    runs-on: ubuntu-latest
+    environment: development-publish
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
+          aws-region: eu-west-3
+      - name: Verify endpoint is InService
+        run: |
+          STATUS="$(aws sagemaker describe-endpoint --endpoint-name ras-ai-inference --region eu-west-3 --query EndpointStatus --output text)"
+          echo "SageMaker endpoint status: $STATUS"
+          test "$STATUS" = "InService"
+      - name: Invoke SageMaker endpoint with a valid sales forecast request
+        run: |
+          python - <<'PY'
+          import json
+          from datetime import date, timedelta
+          start = date(2025, 1, 1)
+          history = [
+              {"date": (start + timedelta(days=i)).isoformat(), "daily_revenue": float(80 + i)}
+              for i in range(35)
+          ]
+          with open("payload.json", "w", encoding="utf-8") as f:
+              json.dump({
+                  "route": "/v1/forecast/sales",
+                  "payload": {"history": history, "horizon_days": 1}
+              }, f)
+          PY
+          aws sagemaker-runtime invoke-endpoint \
+            --endpoint-name ras-ai-inference \
+            --content-type application/json \
+            --accept application/json \
+            --body fileb://payload.json \
+            --region eu-west-3 response.json
+          python - <<'PY'
+          import json
+          with open("response.json", encoding="utf-8") as f:
+              result = json.load(f)
+          assert result.get("status") == "experimental", result
+          forecast = result.get("forecast")
+          assert isinstance(forecast, list) and len(forecast) == 1, result
+          assert "predicted_revenue" in forecast[0], result
+          print(json.dumps(result, indent=2))
+          print("PASS: real SageMaker inference invocation returned a valid forecast.")
+          PY
