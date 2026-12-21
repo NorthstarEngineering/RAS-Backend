@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import logging
 import os
 from datetime import date
@@ -46,7 +47,7 @@ def load_model(name: str) -> Any:
     logger.info("Loading model %s from s3://%s/%s%s", name, BUCKET, MODEL_PREFIX, MODEL_FILES[name])
     s3 = boto3.client("s3", region_name=AWS_REGION)
     obj = s3.get_object(Bucket=BUCKET, Key=MODEL_PREFIX + MODEL_FILES[name])
-    return joblib.load(obj["Body"].read())
+    return joblib.load(io.BytesIO(obj["Body"].read()))
 
 
 class SalesPoint(BaseModel):
