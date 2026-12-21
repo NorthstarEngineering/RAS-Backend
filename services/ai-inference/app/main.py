@@ -172,6 +172,7 @@ def forecast_sales(request: SalesRequest):
     except HTTPException:
         raise
     except Exception as exc:
+        logger.exception("Sales inference failed; full traceback follows")
         raise HTTPException(503, f"Sales model unavailable: {type(exc).__name__}") from exc
 
 
