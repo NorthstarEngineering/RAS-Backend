@@ -28,7 +28,19 @@ jobs:
           while IFS= read -r module; do
             dir="$(dirname "$module")"
             echo "=== $dir ==="
-            (cd "$dir" && gofmt -w $(find . -name '*.go') && go vet ./... && go test ./... -cover)
+            (
+              cd "$dir"
+              # reports-api now imports AWS SDK v2 for SageMaker Runtime.
+              # Resolve and record the required modules in this CI workspace
+              # before vet/test so this repository-wide matrix tests the real module.
+              if [ "$dir" = "services/reports-api" ]; then
+                go get github.com/aws/aws-sdk-go-v2/aws github.com/aws/aws-sdk-go-v2/config github.com/aws/aws-sdk-go-v2/service/sagemakerruntime
+                go mod tidy
+              fi
+              gofmt -w $(find . -name '*.go')
+              go vet ./...
+              go test ./... -cover
+            )
             result=$?
             if [ "$result" -ne 0 ]; then status=1; fi
           done < <(find services -name go.mod | sort)
