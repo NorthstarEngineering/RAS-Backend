@@ -79,7 +79,7 @@ jobs:
           terraform validate
 
   deploy-sagemaker:
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy_sagemaker == true
+    if: (github.event_name == 'workflow_dispatch' && inputs.deploy_sagemaker == true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'deploy(ai):'))
     needs: [test-python, test-go, validate-terraform]
     runs-on: ubuntu-latest
     environment: development-publish
