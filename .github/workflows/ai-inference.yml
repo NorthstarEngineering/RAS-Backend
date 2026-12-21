@@ -167,3 +167,16 @@ jobs:
 
           terraform plan -var="image_tag=$IMAGE_TAG" -var="deploy_endpoint=true" -out=tfplan
           terraform apply -auto-approve tfplan
+      - name: Capture SageMaker failure diagnostics
+        if: always()
+        working-directory: infra/terraform/sagemaker
+        run: |
+          set +e
+          echo "=== SageMaker endpoint status and FailureReason ==="
+          aws sagemaker describe-endpoint --endpoint-name ras-ai-inference --region eu-west-3 \
+            --query '{EndpointName:EndpointName,EndpointStatus:EndpointStatus,FailureReason:FailureReason,EndpointConfigName:EndpointConfigName,ProductionVariants:ProductionVariants}' \
+            --output json
+          echo "=== Endpoint configuration ==="
+          aws sagemaker describe-endpoint-config --endpoint-config-name "ras-ai-inference-cfg-${GITHUB_SHA:0:12}" --region eu-west-3 --output json
+          echo "=== CloudWatch endpoint log groups ==="
+          aws logs describe-log-groups --log-group-name-prefix "/aws/sagemaker/Endpoints/ras-ai-inference" --region eu-west-3 --output json
