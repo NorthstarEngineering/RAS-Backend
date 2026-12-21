@@ -8,9 +8,9 @@
 - **Go Reports API SageMaker Integration (`services/reports-api/`)**: Added AWS SDK for Go v2 `sagemakerruntime` client in `cmd/ai_predictions.go` and mock unit tests in `cmd/ai_predictions_test.go`.
 - **CI/CD (`.github/workflows/ai-inference.yml`)**: Updated with Python tests + Docker build, Go vet/test, Terraform fmt/validate, and approval-gated `deploy-sagemaker` job using AWS OIDC.
 
-## Not Deployed (Requires Approval / CI/CD Trigger)
+## Not Deployed / Blocked
 
-- **ECR Image Push & SageMaker Endpoint**: Not deployed from laptop (per mandatory local-inspection / GitHub-CI-CD separation). Ready to deploy via GitHub Actions `RAS AI inference CI` (`workflow_dispatch` with `deploy_sagemaker=true`) after `production` environment approval.
+- **SageMaker Endpoint (`ras-ai-inference`)**: ECR image (`365e640aacc48a0132e8b45cbaeedf0237aa24a7`), `ras-ai-sagemaker-execution-role`, `ras-ai-inference-365e640aacc4` model, and `ras-ai-inference-cfg-365e640aacc4` endpoint config were created by GitHub Actions run [`50737168488`](https://github.com/NorthstarEngineering/RAS-Backend/actions/runs/50737168488), but `aws_sagemaker_endpoint.ras_ai[0]` failed with `Request to service failed. If failure persists after retry, contact customer support.` (no CloudWatch log group created). Switching to a Real-Time endpoint (`ml.m5.xlarge` under the 125 hr/mo Free Tier) or contacting AWS Support for Serverless Inference enablement in `eu-west-3` requires user approval before provisioning.
 
 ## Model Quality & Data Provenance
 

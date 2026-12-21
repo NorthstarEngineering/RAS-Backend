@@ -32,4 +32,10 @@
 
 ## Deployment Status
 
-- **Current Status**: **Not Deployed** (Terraform validated locally; deployment is gated behind GitHub Actions `workflow_dispatch` + `production` environment approval per CI/CD policy).
+- **Current Status**: **Endpoint Provisioning Failed (`Failed`)**
+  - **ECR Image Published**: `109573999710.dkr.ecr.eu-west-3.amazonaws.com/ras-ai-inference:365e640aacc48a0132e8b45cbaeedf0237aa24a7` (Docker v2 manifest, `--provenance=false --sbom=false`)
+  - **IAM Execution Role Created**: `arn:aws:iam::109573999710:role/ras-ai-sagemaker-execution-role`
+  - **SageMaker Model Created**: `ras-ai-inference-365e640aacc4`
+  - **SageMaker Endpoint Config Created**: `ras-ai-inference-cfg-365e640aacc4` (Serverless `2048 MB`, `max_concurrency = 2`)
+  - **SageMaker Endpoint**: `ras-ai-inference` entered `Failed` after ~6m35s with `Request to service failed. If failure persists after retry, contact customer support.` and no CloudWatch log group `/aws/sagemaker/Endpoints/ras-ai-inference` was created (internal SageMaker Serverless provisioning failure on this `FREE` plan account in `eu-west-3`).
+  - **GitHub Actions Run**: [`50737168488`](https://github.com/NorthstarEngineering/RAS-Backend/actions/runs/50737168488) (`test-python`: PASS, `test-go`: PASS, `validate-terraform`: PASS, `deploy-sagemaker`: FAILED at `aws_sagemaker_endpoint.ras_ai[0]`).
