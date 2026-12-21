@@ -95,6 +95,8 @@ jobs:
         run: |
           terraform init
           terraform import aws_ecr_repository.ai_inference ras-ai-inference || true
+          terraform import aws_iam_role.sagemaker_execution ras-ai-sagemaker-execution-role || true
+          terraform import aws_iam_role_policy.sagemaker_execution ras-ai-sagemaker-execution-role:ras-ai-sagemaker-execution-policy || true
           terraform apply -target=aws_ecr_repository.ai_inference -auto-approve
       - name: Configure AWS credentials for ECR push
         uses: aws-actions/configure-aws-credentials@v4
@@ -111,7 +113,7 @@ jobs:
           if aws ecr describe-images --repository-name ras-ai-inference --image-ids imageTag=${{ github.sha }} --region eu-west-3 >/dev/null 2>&1; then
             echo "Image tag ${{ github.sha }} already exists in ECR; skipping push."
           else
-            docker build -t $ECR_REGISTRY/ras-ai-inference:${{ github.sha }} .
+            docker buildx build --provenance=false --sbom=false --load -t $ECR_REGISTRY/ras-ai-inference:${{ github.sha }} .
             docker push $ECR_REGISTRY/ras-ai-inference:${{ github.sha }}
           fi
       - name: Configure AWS credentials for Terraform
