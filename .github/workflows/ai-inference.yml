@@ -179,4 +179,4 @@ jobs:
           echo "=== Endpoint configuration ==="
           aws sagemaker describe-endpoint-config --endpoint-config-name "ras-ai-inference-cfg-${GITHUB_SHA:0:12}" --region eu-west-3 --output json
           echo "=== CloudWatch endpoint log groups ==="
-          aws logs describe-log-groups --log-group-name-prefix "/aws/sagemaker/Endpoints/ras-ai-inference" --region eu-west-3 --output json
+          aws logs describe-log-groups --log-group-name-prefix "/aws/sagemaker/Endpoints/ras-ai-inference" --region eu-west-3 --output json || echo "CloudWatch log-group listing unavailable to deployment role; endpoint status above is authoritative."
